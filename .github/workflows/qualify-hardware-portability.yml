@@ -39,6 +39,7 @@ on:
       - 'tests/test_hardware_policy.cpp'
       - 'tests/test_driver_requirement_policy.cpp'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -54,6 +55,11 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           submodules: recursive
+
+      - name: Verify exact checkout SHA
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
 
       - name: Verify source and portability policy
         shell: bash
@@ -101,6 +107,13 @@ jobs:
             --require-marker '[TEST] red_flux_login_surface: PASS'
           ! grep -Eq 'PANIC_BEGIN|FATAL ERROR|hardware_boot_policy: FAIL|usb_hid_.*: FAIL|xhci_.*: FAIL' \
             build/tests/hardware-portability-usb-only/serial.log
+
+      - name: Record source and tested release image identity
+        run: |
+          set -euo pipefail
+          test -s build/images/KuroganeOS-linux.img
+          mkdir -p build/tests/hardware-portability-usb-only
+          { git rev-parse HEAD; sha256sum build/images/KuroganeOS-linux.img; } > build/tests/hardware-portability-usb-only/candidate-identity.txt
 
       - name: Retain portability logs
         if: always()

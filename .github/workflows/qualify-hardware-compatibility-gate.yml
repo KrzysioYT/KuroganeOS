@@ -31,6 +31,7 @@ on:
       - 'scripts/smoke-uefi-iso-qemu.sh'
       - 'scripts/run-host-tests.sh'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -46,6 +47,11 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           submodules: recursive
+
+      - name: Verify exact checkout SHA
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
 
       - name: Verify portability contracts
         shell: bash
@@ -84,6 +90,13 @@ jobs:
           set -euo pipefail
           bash ./scripts/smoke-uefi-iso-qemu.sh             build/images/KuroganeOS-linux.img --disk --smp 4             --usb-keyboard --usb-mouse --nvme             --nic e1000 --require-network --audio hda             --log-dir build/tests/compat-tier3 --timeout 210             --send-key-after-marker '[TEST] red_flux_login_surface: PASS' f12             --click-after-marker '[TEST] red_flux_login_surface: PASS' 320 240             --require-marker '[TEST] generic_storage_registry: PASS'             --require-marker '[TEST] hda_pcm_dma: PASS'             --require-marker '[TEST] dhcp_lease: PASS'             --require-marker '[TEST] network_gateway_icmp: PASS'             --require-marker '[TEST] smp_ap_startup: PASS'             --require-marker '[TEST] hardware_compatibility_tier: PASS (TIER 3 EXTENDED)'             --require-marker '[TEST] red_flux_login_surface: PASS'
           ! grep -Eq 'PANIC_BEGIN|FATAL ERROR|hardware_compatibility_tier: FAIL|hda_.*: FAIL|smp_.*: FAIL'             build/tests/compat-tier3/serial.log
+
+      - name: Record source and tested release image identity
+        run: |
+          set -euo pipefail
+          test -s build/images/KuroganeOS-linux.img
+          mkdir -p build/tests/compat-tier1
+          { git rev-parse HEAD; sha256sum build/images/KuroganeOS-linux.img; } > build/tests/compat-tier1/candidate-identity.txt
 
       - name: Retain compatibility evidence
         if: always()

@@ -28,6 +28,7 @@ on:
       - 'tests/test_usb_hid_report.cpp'
       - 'tests/test_usb_protocol.cpp'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -43,6 +44,11 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           submodules: recursive
+
+      - name: Verify exact checkout SHA
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
 
       - name: Verify source hygiene
         shell: bash
@@ -89,6 +95,13 @@ jobs:
             --require-marker '[TEST] red_flux_login_surface: PASS'
           ! grep -Eq 'PANIC_BEGIN|FATAL ERROR|usb_hid_.*: FAIL|xhci_.*: FAIL' \
             build/tests/universal-input-tablet/serial.log
+
+      - name: Record source and tested release image identity
+        run: |
+          set -euo pipefail
+          test -s build/images/KuroganeOS-linux.img
+          mkdir -p build/tests/universal-input-tablet
+          { git rev-parse HEAD; sha256sum build/images/KuroganeOS-linux.img; } > build/tests/universal-input-tablet/candidate-identity.txt
 
       - name: Retain Universal Input logs
         if: always()

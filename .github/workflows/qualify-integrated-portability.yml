@@ -1,0 +1,45 @@
+name: Qualify integrated 5.1-5.5 portability closeout
+
+on:
+  push:
+    branches:
+      - agent/road-to-9-closeout-20261130
+  pull_request:
+    branches:
+      - agent/iron-shield-7-closeout-20261117
+      - integration/flux8-reconciliation
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hal:
+    uses: ./.github/workflows/qualify-hardware-portability.yml
+  input:
+    uses: ./.github/workflows/qualify-universal-input.yml
+  storage:
+    uses: ./.github/workflows/qualify-universal-storage.yml
+  platform:
+    uses: ./.github/workflows/qualify-platform-portability.yml
+  compatibility:
+    uses: ./.github/workflows/qualify-hardware-compatibility-gate.yml
+  same-sha-portability-gate:
+    if: ${{ always() }}
+    needs: [hal, input, storage, platform, compatibility]
+    runs-on: ubuntu-latest
+    env:
+      HAL_RESULT: ${{ needs.hal.result }}
+      INPUT_RESULT: ${{ needs.input.result }}
+      STORAGE_RESULT: ${{ needs.storage.result }}
+      PLATFORM_RESULT: ${{ needs.platform.result }}
+      COMPATIBILITY_RESULT: ${{ needs.compatibility.result }}
+    steps:
+      - name: Require every original milestone gate to succeed
+        shell: bash
+        run: |
+          set -euo pipefail
+          for result in "$HAL_RESULT" "$INPUT_RESULT" "$STORAGE_RESULT" "$PLATFORM_RESULT" "$COMPATIBILITY_RESULT"; do
+            test "$result" = success
+          done
+          echo "Integrated portability test subset passed; external hardware and remaining roadmap requirements are separate."
