@@ -3,7 +3,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/qualification/network-smoke-state.sh"
 
 usage() {
-    echo "usage: ./scripts/smoke-uefi-iso-qemu.sh MEDIA [--disk] [--persistent-disk] [--flux-lifecycle] [--flux-settings-write] [--flux-dock-order] [--flux-geometry-verify X,Y,W,H] [--accel tcg|kvm] [--cpu-model MODEL] [--smp CPUS] [--timeout SECONDS] [--nic none|e1000|e1000e|pcnet|virtio] [--virtio-vectors 0..2048] [--log-dir DIR] [--audio none|ac97|hda|ac97-fallback] [--nvme|--nvme-legacy-tag|--nvme-4k] [--virtio-block] [--no-ps2] [--usb-controller] [--usb-keyboard] [--usb-mouse] [--usb-tablet] [--usb-storage|--usb-storage-legacy-tag] [--usb-root-hub] [--usb-hub-storage] [--usb-hub-two-storage] [--usb-hub-power] [--usb-hub-unsupported] [--usb-hotplug] [--usb-late-attach] [--require-network] [--require-tls] [--send-key-after-marker TEXT KEY] [--send-key-after-marker-count TEXT COUNT KEY ...] [--click-after-marker TEXT X Y ...] [--click-after-marker-count TEXT COUNT X Y ...] [--wheel-after-marker TEXT X Y up|down ...] [--screendump-after-marker TEXT OUTPUT.ppm] [--require-marker TEXT ...] [--require-marker-count TEXT COUNT ...]" >&2
+    echo "usage: ./scripts/smoke-uefi-iso-qemu.sh MEDIA [--disk] [--persistent-disk] [--flux-lifecycle] [--flux-settings-write] [--flux-dock-order] [--flux-geometry-verify X,Y,W,H] [--accel tcg|kvm] [--cpu-model MODEL] [--smp CPUS] [--timeout SECONDS] [--nic none|e1000|e1000e|pcnet|virtio] [--virtio-vectors 0..2048] [--log-dir DIR] [--audio none|ac97|hda|ac97-fallback] [--nvme|--nvme-legacy-tag|--nvme-4k] [--virtio-block] [--no-ps2] [--usb-controller] [--usb-keyboard] [--usb-mouse] [--usb-tablet] [--usb-storage|--usb-storage-legacy-tag|--usb-storage-large] [--usb-root-hub] [--usb-hub-storage] [--usb-hub-two-storage] [--usb-hub-power] [--usb-hub-unsupported] [--usb-hotplug] [--usb-late-attach] [--require-network] [--require-tls] [--send-key-after-marker TEXT KEY] [--send-key-after-marker-count TEXT COUNT KEY ...] [--click-after-marker TEXT X Y ...] [--click-after-marker-count TEXT COUNT X Y ...] [--wheel-after-marker TEXT X Y up|down ...] [--screendump-after-marker TEXT OUTPUT.ppm] [--require-marker TEXT ...] [--require-marker-count TEXT COUNT ...]" >&2
     exit 2
 }
 
@@ -26,6 +26,7 @@ usb_mouse=false
 usb_tablet=false
 usb_storage=false
 usb_storage_legacy=false
+usb_storage_large=false
 usb_controller=false
 usb_hotplug=false
 usb_root_hub=false
@@ -92,6 +93,7 @@ while (($#)); do
         --usb-mouse) usb_controller=true; usb_mouse=true; shift ;;
         --usb-tablet) usb_controller=true; usb_tablet=true; shift ;;
         --usb-storage) usb_controller=true; usb_storage=true; shift ;;
+        --usb-storage-large) usb_controller=true; usb_storage=true; usb_storage_large=true; shift ;;
         --usb-storage-legacy-tag) usb_controller=true; usb_storage=true; usb_storage_legacy=true; shift ;;
         --usb-hotplug) usb_controller=true; usb_keyboard=true; usb_hotplug=true; shift ;;
         --usb-root-hub) usb_controller=true; usb_root_hub=true; shift ;;
@@ -195,6 +197,12 @@ if $flux_lifecycle; then
         exit 2
     fi
     require_markers+=('[SESSION] flux_home_first_frame: PASS')
+fi
+if $usb_storage_large; then
+    if $usb_storage_legacy || $usb_hub_storage; then
+        echo "--usb-storage-large needs a dedicated direct USB disk" >&2; exit 2
+    fi
+    command -v qemu-img >/dev/null || { echo "qemu-img is required for the large USB disk" >&2; exit 1; }
 fi
 if $usb_storage_legacy && $usb_hub_storage; then
     echo "--usb-storage-legacy-tag requires a directly attached USB disk" >&2
@@ -311,6 +319,15 @@ cleanup() {
     if [[ -n "$pid" ]] && kill -0 "$pid" >/dev/null 2>&1; then
         kill "$pid" >/dev/null 2>&1 || true
         wait "$pid" >/dev/null 2>&1 || true
+    fi
+    if $usb_storage_large && [[ -f "$tmp/usb-overlay.qcow2" ]]; then
+        if ! qemu-img compare -q -f qcow2 -F raw "$tmp/usb-overlay.qcow2" "$tmp/usb-storage.img"; then
+            echo "[uefi-qemu] large USB disk differs from its original contents" >&2
+            result=1
+        fi
+        if [[ -n "$log_dir" && -f "$tmp/usb-scsi.log" ]]; then
+            cp -- "$tmp/usb-scsi.log" "$log_dir/" || result=1
+        fi
     fi
     for index in "${!scratch_images[@]}"; do
         local final_sha="" evidence="${scratch_evidence[$index]}"
@@ -941,11 +958,12 @@ if $usb_storage; then
     if $usb_hub_unsupported; then
         usb_storage_port=",port=1.2"
     fi
-    python3 - "$usb_storage_image" "$usb_hub_storage" "$usb_storage_legacy" <<'PYUSB'
+    python3 - "$usb_storage_image" "$usb_hub_storage" "$usb_storage_legacy" "$usb_storage_large" <<'PYUSB'
 import struct
 import sys
 
-size = 8 * 1024 * 1024
+large = sys.argv[4] == "true"
+size = ((1 << 32) + 32) * 512 if large else 8 * 1024 * 1024
 hub = sys.argv[2] == "true"
 legacy = sys.argv[3] == "true"
 with open(sys.argv[1], "wb") as image:
@@ -961,6 +979,11 @@ with open(sys.argv[1], "wb") as image:
         # The hub boot probe uses a view starting at physical LBA 1.
         offset = 1 if hub else 0
         first, count = (1, 1) if hub else (8, 8)
+        if large:
+            # Give the low 32-bit alias different data from the target sectors.
+            image.seek(first * 512)
+            image.write(b"L" * (count * 512))
+            first += 1 << 32
         header = bytearray(512)
         magic = b"KUROGANE_BLOCK_SCRATCH_V1"
         header[:len(magic)] = magic
@@ -971,14 +994,20 @@ with open(sys.argv[1], "wb") as image:
         image.seek((offset + first) * 512)
         image.write(bytes((i * 19 + 7) & 0xff for i in range(count * 512)))
 PYUSB
-    if $usb_hub_storage; then
+    usb_format=raw
+    if $usb_storage_large; then
+        qemu-img create -q -f qcow2 -F raw -b "$usb_storage_image" "$tmp/usb-overlay.qcow2"
+        usb_storage_image="$tmp/usb-overlay.qcow2"
+        usb_format=qcow2
+        usb_args+=(-trace "enable=scsi_disk_dma_command_*,file=$tmp/usb-scsi.log")
+    elif $usb_hub_storage; then
         record_scratch_image "$usb_storage_image" hub-scratch-sha256.txt
     else
         record_scratch_image "$usb_storage_image" usb-storage-sha256.txt
     fi
     # Use scratch media to keep storage probes away from the boot disk.
     usb_args+=(
-        -drive "if=none,id=kurogane_usb_storage,format=raw,file=$usb_storage_image"
+        -drive "if=none,id=kurogane_usb_storage,format=$usb_format,file=$usb_storage_image"
         -device "usb-storage,drive=kurogane_usb_storage,bus=kurogane_xhci.0,id=kurogane_usb_storage$usb_storage_port"
     )
     if $usb_hub_two_storage; then

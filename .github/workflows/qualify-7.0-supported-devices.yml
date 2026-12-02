@@ -177,7 +177,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential binutils python3 \
-            qemu-system-x86 ovmf mtools dosfstools gdisk xorriso
+            qemu-system-x86 qemu-utils ovmf mtools dosfstools gdisk xorriso
       - name: Validate candidate, run UBSan, and build Debug kernel and userspace
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
@@ -317,6 +317,23 @@ jobs:
             exit 1
           fi
           test -s "$evidence/usb-storage-sha256.txt"
+      - name: Verify 64-bit USB disk capacity and I/O above 2 TiB
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence=build/tests/iron-shield-no-nic/usb-large-lba
+          bash scripts/smoke-uefi-iso-qemu.sh \
+            build/images/KuroganeOS-linux.img --disk --nic none --usb-storage-large \
+            --log-dir "$evidence" --timeout 150 \
+            --require-marker '[TEST] usb_storage_write_flush_readback_restore: PASS' \
+            --require-marker '[TEST] red_flux_login_surface: PASS'
+          grep -Eq 'Mass Storage logical block count=[[:space:]]*4294967328' "$evidence/serial.log"
+          # Check the addresses observed by the SCSI target, including restoration.
+          trace="$evidence/usb-scsi.log"
+          test "$(grep -Ec 'scsi_disk_dma_command_READ Read \(sector 4294967304, count 8\)' "$trace")" -ge 3
+          test "$(grep -Ec 'scsi_disk_dma_command_WRITE Write .*\(sector 4294967304, count 8\)' "$trace")" -eq 2
+          test "$(grep -c 'scsi_disk_dma_command_WRITE' "$trace")" -eq 2
+          if grep -Eq 'PANIC_BEGIN|FATAL ERROR|xhci_.*: FAIL|unified_storage_.*: FAIL' "$evidence/serial.log"; then exit 1; fi
       - name: Boot with a legacy USB read fixture and verify the whole disk
         shell: bash
         run: |

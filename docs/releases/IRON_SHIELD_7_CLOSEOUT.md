@@ -333,3 +333,15 @@ Host regressions cover the slot words, all four think times, speed-specific
 packet sizes and malformed bulk descriptors. The standard QEMU hub presents
 a full-speed link. Split transactions on a physical high-speed hub, multi-TT
 alternate settings and runtime hub attachment still need qualification.
+
+## USB disks with 64-bit sector addresses
+
+The USB Mass Storage driver follows a saturated READ CAPACITY(10) with READ
+CAPACITY(16). It validates sector size and capacity before registering the
+disk. Reads and writes use a 16-byte command if any sector in the request
+exceeds the 32-bit LBA range. Smaller transfers retain the 10-byte commands.
+
+The QEMU regression exposes a sparse 4,294,967,328-sector disk to the normal
+block registry. It verifies a reversible eight-sector write at LBA
+4,294,967,304, checks QEMU’s SCSI trace for the target address and compares
+the entire virtual disk with its original backing file after shutdown.

@@ -1589,35 +1589,33 @@ bool read_scsi_inquiry(Controller& controller, const BulkTarget& target,
 }
 
 bool read_scsi_capacity(Controller& controller, const BulkTarget& target,
-    mass_storage::scsi::ReadCapacity10Data& output) {
-    uint8_t capacity_cdb[mass_storage::scsi::CDB10_SIZE]{};
-    if (!mass_storage::scsi::build_read_capacity10(
-            capacity_cdb, sizeof(capacity_cdb))) {
-        return false;
-    }
-    uint8_t capacity[8U]{};
-    size_t capacity_received = 0U;
-    mass_storage::CommandStatusWrapper capacity_status{};
-    if (!execute_mass_storage_bot(
-            controller, target, capacity_cdb, sizeof(capacity_cdb),
-            mass_storage::DataDirection::In,
-            capacity, sizeof(capacity), &capacity_received, &capacity_status) ||
-        capacity_status.status != mass_storage::CommandStatus::Passed ||
-        capacity_status.data_residue != 0U ||
-        capacity_received != sizeof(capacity)) {
-        return false;
-    }
+    mass_storage::scsi::Capacity& output) {
+    namespace scsi = mass_storage::scsi;
+    uint8_t cdb[scsi::CDB16_SIZE]{};
+    const auto read_reply = [&](size_t command_size, uint8_t* reply, size_t length) {
+        mass_storage::CommandStatusWrapper status{};
+        size_t received = 0U;
+        return execute_mass_storage_bot(controller, target, cdb, command_size,
+            mass_storage::DataDirection::In, reply, length, &received, &status) &&
+            status.status == mass_storage::CommandStatus::Passed &&
+            status.data_residue == 0U && received == length;
+    };
+    uint8_t short_reply[8U]{};
+    if (!scsi::build_read_capacity10(cdb, sizeof(cdb)) ||
+        !read_reply(scsi::CDB10_SIZE, short_reply, sizeof(short_reply))) return false;
 
-    mass_storage::scsi::ReadCapacity10Data geometry{};
-    if (!mass_storage::scsi::parse_read_capacity10(
-            capacity, sizeof(capacity), &geometry) ||
-        geometry.block_size < 512U ||
-        geometry.block_size > memory::virtual_memory::PAGE_SIZE ||
-        (memory::virtual_memory::PAGE_SIZE % geometry.block_size) != 0U ||
-        geometry.block_count == 0U) {
+    scsi::Capacity geometry{};
+    if (scsi::needs_read_capacity16(short_reply, sizeof(short_reply))) {
+        uint8_t extended[scsi::CAPACITY16_REPLY_SIZE]{};
+        if (!scsi::build_read_capacity16(cdb, sizeof(cdb)) ||
+            !read_reply(scsi::CDB16_SIZE, extended, sizeof(extended)) ||
+            !scsi::parse_read_capacity16(short_reply, extended, sizeof(extended), &geometry))
+            return false;
+    } else if (!scsi::parse_read_capacity10(short_reply, sizeof(short_reply), &geometry)) {
         return false;
     }
-
+    if (geometry.block_size < 512U || geometry.block_size > memory::virtual_memory::PAGE_SIZE ||
+        memory::virtual_memory::PAGE_SIZE % geometry.block_size != 0U) return false;
     output = geometry;
     return true;
 }
@@ -1636,7 +1634,7 @@ bool probe_mass_storage_scsi_geometry(Controller& controller) {
     }
     terminal::println("[TEST] xhci_mass_storage_inquiry: PASS");
 
-    mass_storage::scsi::ReadCapacity10Data geometry{};
+    mass_storage::scsi::Capacity geometry{};
     if (!read_scsi_capacity(controller, primary_bulk_target(controller), geometry)) {
         terminal::println("[TEST] xhci_mass_storage_read_capacity: FAIL");
         return false;
@@ -1658,7 +1656,7 @@ bool probe_mass_storage_scsi_geometry(Controller& controller) {
 storage::block::Status read_scsi_chunk(
     Controller& controller,
     const BulkTarget& target,
-    uint32_t first_block,
+    uint64_t first_block,
     uint16_t block_count,
     size_t transfer_bytes,
     void* destination) {
@@ -1666,12 +1664,10 @@ storage::block::Status read_scsi_chunk(
         transfer_bytes > memory::virtual_memory::PAGE_SIZE) {
         return storage::block::Status::InvalidArgument;
     }
-    uint8_t cdb[mass_storage::scsi::CDB10_SIZE]{};
-    if (!mass_storage::scsi::build_read10(
-            first_block,
-            block_count,
-            cdb,
-            sizeof(cdb))) {
+    uint8_t cdb[mass_storage::scsi::CDB16_SIZE]{};
+    const size_t cdb_length = mass_storage::scsi::build_block_transfer(
+        mass_storage::DataDirection::In, first_block, block_count, cdb, sizeof(cdb));
+    if (cdb_length == 0U) {
         return storage::block::Status::InvalidArgument;
     }
 
@@ -1680,7 +1676,7 @@ storage::block::Status read_scsi_chunk(
     if (!execute_mass_storage_bot(
             controller, target,
             cdb,
-            sizeof(cdb),
+            cdb_length,
             mass_storage::DataDirection::In,
             destination,
             transfer_bytes,
@@ -1722,10 +1718,6 @@ storage::block::Status read_mass_storage_blocks(
     uint64_t completed = 0U;
     while (completed < block_count) {
         const uint64_t logical_block = first_block + completed;
-        if (logical_block > UINT32_MAX) {
-            return storage::block::Status::AddressNotSupported;
-        }
-
         uint64_t remaining = block_count - completed;
         size_t chunk_blocks = blocks_per_transfer;
         if (remaining < static_cast<uint64_t>(chunk_blocks)) {
@@ -1739,7 +1731,7 @@ storage::block::Status read_mass_storage_blocks(
             chunk_blocks * static_cast<size_t>(controller.mass_storage_block_size);
         const auto status = read_scsi_chunk(
             controller, primary_bulk_target(controller),
-            static_cast<uint32_t>(logical_block), static_cast<uint16_t>(chunk_blocks),
+            logical_block, static_cast<uint16_t>(chunk_blocks),
             transfer_bytes, output + static_cast<size_t>(completed) *
                 controller.mass_storage_block_size);
         if (status != storage::block::Status::Ok) return status;
@@ -1752,7 +1744,7 @@ storage::block::Status read_mass_storage_blocks(
 storage::block::Status write_scsi_chunk(
     Controller& controller,
     const BulkTarget& target,
-    uint32_t first_block,
+    uint64_t first_block,
     uint16_t block_count,
     size_t transfer_bytes,
     const void* source) {
@@ -1760,12 +1752,10 @@ storage::block::Status write_scsi_chunk(
         transfer_bytes > memory::virtual_memory::PAGE_SIZE) {
         return storage::block::Status::InvalidArgument;
     }
-    uint8_t cdb[mass_storage::scsi::CDB10_SIZE]{};
-    if (!mass_storage::scsi::build_write10(
-            first_block,
-            block_count,
-            cdb,
-            sizeof(cdb))) {
+    uint8_t cdb[mass_storage::scsi::CDB16_SIZE]{};
+    const size_t cdb_length = mass_storage::scsi::build_block_transfer(
+        mass_storage::DataDirection::Out, first_block, block_count, cdb, sizeof(cdb));
+    if (cdb_length == 0U) {
         return storage::block::Status::InvalidArgument;
     }
 
@@ -1773,7 +1763,7 @@ storage::block::Status write_scsi_chunk(
     if (!execute_mass_storage_bot(
             controller, target,
             cdb,
-            sizeof(cdb),
+            cdb_length,
             mass_storage::DataDirection::Out,
             const_cast<void*>(source),
             transfer_bytes,
@@ -1814,10 +1804,6 @@ storage::block::Status write_mass_storage_blocks(
     uint64_t completed = 0U;
     while (completed < block_count) {
         const uint64_t logical_block = first_block + completed;
-        if (logical_block > UINT32_MAX) {
-            return storage::block::Status::AddressNotSupported;
-        }
-
         uint64_t remaining = block_count - completed;
         size_t chunk_blocks = blocks_per_transfer;
         if (remaining < static_cast<uint64_t>(chunk_blocks)) {
@@ -1831,7 +1817,7 @@ storage::block::Status write_mass_storage_blocks(
             chunk_blocks * static_cast<size_t>(controller.mass_storage_block_size);
         const auto status = write_scsi_chunk(
             controller, primary_bulk_target(controller),
-            static_cast<uint32_t>(logical_block), static_cast<uint16_t>(chunk_blocks),
+            logical_block, static_cast<uint16_t>(chunk_blocks),
             transfer_bytes, input + static_cast<size_t>(completed) *
                 controller.mass_storage_block_size);
         if (status != storage::block::Status::Ok) return status;
@@ -3075,13 +3061,13 @@ DownstreamStorageProbe run_downstream_scratch(Controller& controller, const Bulk
         [](void* context, uint64_t first, uint64_t count, void* destination) {
             auto& state = *static_cast<ScratchView*>(context);
             return read_scsi_chunk(state.controller, state.target,
-                static_cast<uint32_t>(first + 1U), static_cast<uint16_t>(count),
+                first + 1U, static_cast<uint16_t>(count),
                 static_cast<size_t>(count) * scratch::SCRATCH_SECTOR_SIZE, destination);
         },
         [](void* context, uint64_t first, uint64_t count, const void* source) {
             auto& state = *static_cast<ScratchView*>(context);
             return write_scsi_chunk(state.controller, state.target,
-                static_cast<uint32_t>(first + 1U), static_cast<uint16_t>(count),
+                first + 1U, static_cast<uint16_t>(count),
                 static_cast<size_t>(count) * scratch::SCRATCH_SECTOR_SIZE, source);
         },
         [](void* context) {
@@ -3132,7 +3118,7 @@ DownstreamStorageProbe probe_downstream_storage(Controller& controller, uint32_t
     if (!read_scsi_inquiry(controller, target, inquiry) ||
         inquiry[0U] != 0U || inquiry[4U] < sizeof(inquiry) - 5U) return Probe::None;
 
-    mass_storage::scsi::ReadCapacity10Data geometry{};
+    mass_storage::scsi::Capacity geometry{};
     if (!test_mass_storage_ready(controller, target) ||
         !read_scsi_capacity(controller, target, geometry)) return Probe::Inquiry;
 
