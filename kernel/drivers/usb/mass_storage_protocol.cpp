@@ -131,9 +131,7 @@ bool find_bulk_only_scsi_interface(
             if (descriptor_length < 7U) return false;
             const uint8_t address = descriptors[offset + 2U];
             const uint8_t attributes = descriptors[offset + 3U];
-            const uint16_t raw_packet = read_le16(descriptors + offset + 4U);
-            const uint16_t packet = static_cast<uint16_t>(
-                raw_packet & UINT16_C(0x07FF));
+            const uint16_t packet = read_le16(descriptors + offset + 4U);
             if (!endpoint_is_valid(address, attributes, packet)) {
                 invalid_candidate = true;
             } else if ((address & UINT8_C(0x80)) != 0U) {

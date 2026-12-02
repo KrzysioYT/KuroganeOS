@@ -2346,6 +2346,12 @@ uint32_t* companion_output_context(
 
 bool address_companion_device(Controller& controller, const route::Address& topology) {
     auto& companion = controller.companion;
+    uint32_t tt = 0U;
+    if (topology.tiers != 0U &&
+        !route::usb2_child_tt(topology, static_cast<hub::Speed>(controller.port_speed),
+            controller.slot_id, static_cast<hub::Speed>(companion.port_speed), tt)) {
+        return false;
+    }
     Trb completion{};
     if (!submit_command(
             controller, 0U, 0U,
@@ -2371,6 +2377,7 @@ bool address_companion_device(Controller& controller, const route::Address& topo
             topology, companion.port_speed, 1U,
             &slot[0U], &slot[1U]))
         return false;
+    slot[2U] = tt;
     companion.ep0_packet_size = initial_packet_size(companion.port_speed);
     uint32_t* ep0 = companion_input_context(controller, 2U);
     ep0[1U] = UINT32_C(3) << 1U | UINT32_C(4) << 3U |
@@ -3014,17 +3021,14 @@ void mark_multi_hid_if_ready(Controller& controller) {
     }
 }
 
-bool configure_full_speed_hub_slot(Controller& controller, uint8_t port_count) {
+bool configure_usb2_hub_slot(Controller& controller, const hub::Descriptor& descriptor) {
     clear_bytes(controller.input_context_page.virtual_address,
                 memory::virtual_memory::PAGE_SIZE);
     input_context(controller, 0U)[1U] = 1U; // Add only the slot context.
     uint32_t* slot = input_context(controller, 1U);
     copy_bytes(slot, output_context(controller, 0U), controller.context_size);
-    slot[0U] |= UINT32_C(1) << 26U; // Hub
-    slot[0U] &= ~(UINT32_C(1) << 25U); // Full speed has no TT.
-    slot[1U] = (slot[1U] & UINT32_C(0x00FFFFFF)) |
-        static_cast<uint32_t>(port_count) << 24U;
-    slot[3U] = 0U; // Device address and slot state are controller-owned.
+    route::configure_usb2_hub_context(slot,
+        static_cast<hub::Speed>(controller.port_speed), descriptor);
     Trb completion{};
     return submit_command(controller, controller.input_context_page.physical_address,
         0U, static_cast<uint32_t>(TRB_CONFIGURE_ENDPOINT) << 10U |
@@ -3037,8 +3041,8 @@ uint32_t read_downstream_identity(Controller& controller) {
     if (!companion_control_transfer(controller, 0x80U, 6U, 0x0100U, 0U, 8U, true) ||
         bytes[0U] != 18U || bytes[1U] != 1U) return 0U;
     const uint8_t packet = bytes[7U];
-    if (packet != 8U && (controller.companion.port_speed == 2U ||
-        (packet != 16U && packet != 32U && packet != 64U))) return 0U;
+    if (!hub::valid_control_packet(static_cast<hub::Speed>(controller.companion.port_speed),
+                                   packet)) return 0U;
     if (!update_companion_ep0_packet_size(controller, packet)) return 0U;
 
     clear_bytes(bytes, 18U);
@@ -3100,7 +3104,8 @@ DownstreamStorageProbe run_downstream_scratch(Controller& controller, const Bulk
 DownstreamStorageProbe probe_downstream_storage(Controller& controller, uint32_t identity) {
     using Probe = DownstreamStorageProbe;
     auto& companion = controller.companion;
-    if (companion.port_speed != 1U) return Probe::None; // Full-speed bulk only.
+    const auto speed = static_cast<hub::Speed>(companion.port_speed);
+    if (speed != hub::Speed::Full && speed != hub::Speed::High) return Probe::None;
     auto* bytes = static_cast<uint8_t*>(companion.data_page.virtual_address);
     clear_bytes(bytes, 9U);
     if (!companion_control_transfer(controller, 0x80U, 6U, 0x0200U, 0U, 9U, true) ||
@@ -3115,11 +3120,8 @@ DownstreamStorageProbe probe_downstream_storage(Controller& controller, uint32_t
         return Probe::None;
     if (!mass_storage::find_bulk_only_scsi_interface(bytes, length, &interface))
         return Probe::UnsupportedInterface;
-    const auto valid_packet = [](uint16_t packet) {
-        return packet == 8U || packet == 16U || packet == 32U || packet == 64U;
-    };
-    if (!valid_packet(interface.bulk_in_maximum_packet_size) ||
-        !valid_packet(interface.bulk_out_maximum_packet_size) ||
+    if (!hub::valid_bulk_packet(speed, interface.bulk_in_maximum_packet_size) ||
+        !hub::valid_bulk_packet(speed, interface.bulk_out_maximum_packet_size) ||
         !companion_control_transfer(controller, 0x00U, 9U, interface.configuration_value,
             0U, 0U, false)) return Probe::None;
 
@@ -3149,12 +3151,12 @@ DownstreamStorageProbe probe_downstream_storage(Controller& controller, uint32_t
 
 // Reuse the unbound companion's buffers and the unused bulk rings during
 // cold boot. Retire the child before recycling any DMA or disabling its port.
-bool probe_downstream_device(Controller& controller, uint8_t port, uint8_t speed) {
+bool probe_downstream_device(Controller& controller, uint8_t port, hub::Speed speed) {
     route::Address child{};
     if (!route::extend({controller.port_id, 0U, 0U}, port, &child)) return true;
     auto& companion = controller.companion;
     companion.port_id = child.root_port;
-    companion.port_speed = speed;
+    companion.port_speed = static_cast<uint8_t>(speed);
     const bool addressed = address_companion_device(controller, child);
     const uint32_t identity = addressed ? read_downstream_identity(controller) : 0U;
     const auto storage = identity == 0U ? DownstreamStorageProbe::None :
@@ -3195,6 +3197,10 @@ bool probe_usb2_hub_ports(Controller& controller, bool companion) {
     const auto transfer = companion ? companion_control_transfer : control_transfer;
     const auto& page = companion ? controller.companion.data_page : controller.data_page;
     auto* bytes = static_cast<uint8_t*>(page.virtual_address);
+    // read_descriptors left the device descriptor in this slot's own buffer.
+    // High-speed hubs advertise a single TT (1) or optional multi-TT (2).
+    // SET_CONFIGURATION below leaves either kind in its default single-TT mode.
+    if (speed == 3U && bytes[6U] != 1U && bytes[6U] != 2U) return true;
 
     clear_bytes(bytes, 9U);
     if (!transfer(controller, 0x80U, 6U, 0x0200U, 0U, 9U, true) ||
@@ -3248,6 +3254,7 @@ bool probe_usb2_hub_ports(Controller& controller, bool companion) {
         }
         log::write(log::Level::Info, "XHCI", "USB2 hub shared power group ready");
     }
+    bool hub_slot_configured = false;
     for (uint8_t port = 1U; port <= parsed.port_count; ++port) {
         const auto exchange = [&](hub::PortRequest kind, hub::PortStatus* status) {
             return exchange_port(port, kind, status);
@@ -3282,14 +3289,16 @@ bool probe_usb2_hub_ports(Controller& controller, bool companion) {
         // Do not wait on the timer inside the normal HID polling path.
         if (probe_ports && hub::inactive_reset_candidate(status)) {
             const auto after_reset = [&] {
-                // This first topology has no high-speed transaction translator.
-                if (companion || speed != 1U || controller.maximum_slots < 2U ||
+                if (companion || controller.maximum_slots < 2U ||
                     controller.companion.slot_id != 0U ||
-                    (read32(controller.registers, 0U) >> 16U) < 0x0100U ||
-                    !configure_full_speed_hub_slot(controller, parsed.port_count) ||
-                    !wait_hpet_us(10000U)) return true;
-                return hub::probe_ready_child(exchange, [&](bool low_speed) {
-                    return probe_downstream_device(controller, port, low_speed ? 2U : 1U);
+                    (read32(controller.registers, 0U) >> 16U) < 0x0100U) return true;
+                if (!hub_slot_configured) {
+                    if (!configure_usb2_hub_slot(controller, parsed)) return false;
+                    hub_slot_configured = true;
+                }
+                if (!wait_hpet_us(10000U)) return true;
+                return hub::probe_ready_child(exchange, [&](hub::Speed child_speed) {
+                    return probe_downstream_device(controller, port, child_speed);
                 });
             };
             const auto result = hub::probe_port_reset(

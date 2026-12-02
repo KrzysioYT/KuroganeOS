@@ -14,7 +14,7 @@ int main() {
     // USB 2.0 four-port hub, individual power, per-port overcurrent:
     // Port 4 is non-removable, other ports may disconnect.
     const uint8_t four_port[] = {
-        9U, 0x29U, 4U, 0x09U, 0x00U, 50U, 90U, 0x10U, 0xFFU
+        9U, 0x29U, 4U, 0x69U, 0x00U, 50U, 90U, 0x10U, 0xFFU
     };
     hub::Descriptor result{};
     assert(hub::parse_usb2_descriptor(
@@ -23,6 +23,16 @@ int main() {
     assert(result.bitmap_bytes == 1U);
     assert(result.power_mode == hub::PowerMode::Individual);
     assert(result.overcurrent_mode == hub::OverCurrentMode::PerPort);
+    assert(result.tt_think_time == 3U);
+    static_assert(hub::valid_control_packet(hub::Speed::High, 64U));
+    static_assert(!hub::valid_control_packet(hub::Speed::High, 8U));
+    static_assert(hub::valid_control_packet(hub::Speed::Low, 8U));
+    static_assert(!hub::valid_control_packet(hub::Speed::Low, 64U));
+    static_assert(hub::valid_bulk_packet(hub::Speed::High, 512U));
+    static_assert(!hub::valid_bulk_packet(hub::Speed::High, 64U));
+    static_assert(hub::valid_bulk_packet(hub::Speed::Full, 32U));
+    static_assert(!hub::valid_bulk_packet(hub::Speed::Full, 512U));
+    static_assert(!hub::valid_bulk_packet(hub::Speed::Low, 8U));
     assert(result.power_on_delay_2ms == 50U);
     assert(result.controller_current_ma == 90U);
     assert(hub::port_is_removable(result, 1U));

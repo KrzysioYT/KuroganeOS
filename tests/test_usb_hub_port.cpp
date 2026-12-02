@@ -96,20 +96,24 @@ void test_child_readiness() {
         *status = reply;
         return status_read;
     };
-    const auto no_child = [](bool) { assert(false); return false; };
+    const auto no_child = [](hub::Speed) { assert(false); return false; };
 
     assert(!hub::probe_ready_child(exchange, no_child));
     status_read = true;
     assert(hub::probe_ready_child(exchange, no_child));
 
-    reply.status |= hub::PORT_ENABLED | hub::PORT_LOW_SPEED;
-    bool child_called = false;
-    const auto child_failure = [&](bool low_speed) {
-        assert(low_speed);
-        child_called = true;
-        return false;
-    };
-    assert(!hub::probe_ready_child(exchange, child_failure) && child_called);
+    for (auto expected : {hub::Speed::Full, hub::Speed::Low, hub::Speed::High}) {
+        reply.status = hub::PORT_POWERED | hub::PORT_CONNECTED | hub::PORT_ENABLED;
+        if (expected == hub::Speed::Low) reply.status |= hub::PORT_LOW_SPEED;
+        if (expected == hub::Speed::High) reply.status |= hub::PORT_HIGH_SPEED;
+        bool child_called = false;
+        assert(!hub::probe_ready_child(exchange, [&](hub::Speed actual) {
+            assert(actual == expected);
+            child_called = true;
+            return false;
+        }));
+        assert(child_called);
+    }
 }
 
 template<size_t N>

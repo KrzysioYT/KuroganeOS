@@ -248,11 +248,12 @@ bool probe_ready_child(Exchange exchange, ProbeChild probe_child) {
     if (!exchange(PortRequest::GetStatus, &ready)) return false;
 
     constexpr uint16_t required = PORT_POWERED | PORT_CONNECTED | PORT_ENABLED;
-    constexpr uint16_t blocked = PORT_OVER_CURRENT | PORT_SUSPENDED |
-        PORT_RESET | PORT_HIGH_SPEED;
+    constexpr uint16_t blocked = PORT_OVER_CURRENT | PORT_SUSPENDED | PORT_RESET;
     if ((ready.status & required) != required || (ready.status & blocked) != 0U ||
         (ready.changed & ~CHANGE_ENABLE) != 0U) return true;
-    return probe_child((ready.status & PORT_LOW_SPEED) != 0U);
+    if ((ready.status & PORT_HIGH_SPEED) != 0U) return probe_child(Speed::High);
+    if ((ready.status & PORT_LOW_SPEED) != 0U) return probe_child(Speed::Low);
+    return probe_child(Speed::Full);
 }
 
 // Probe one powered, inactive port during controller initialization. The

@@ -92,6 +92,12 @@ void test_interface_parser() {
     assert(same_interface(found, sentinel));
 
     std::memcpy(malformed, configuration, sizeof(configuration));
+    malformed[23] |= 0x08U; // Bulk endpoints cannot request extra transactions.
+    found = sentinel;
+    assert(!find_bulk_only_scsi_interface(malformed, sizeof(malformed), &found));
+    assert(same_interface(found, sentinel));
+
+    std::memcpy(malformed, configuration, sizeof(configuration));
     malformed[4] = 0U;
     found = sentinel;
     assert(!find_bulk_only_scsi_interface(
