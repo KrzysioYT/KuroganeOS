@@ -25,8 +25,8 @@ bool same_csw(const CommandStatusWrapper& left, const CommandStatusWrapper& righ
 }
 
 bool same_capacity(
-    const scsi::ReadCapacity10Data& left,
-    const scsi::ReadCapacity10Data& right) {
+    const scsi::Capacity& left,
+    const scsi::Capacity& right) {
     return left.last_logical_block_address == right.last_logical_block_address &&
         left.block_size == right.block_size &&
         left.block_count == right.block_count;
@@ -50,6 +50,17 @@ void test_interface_parser() {
     assert(found.bulk_out_maximum_packet_size == 512U);
 
     const BulkOnlyInterface sentinel{9U, 8U, 0x87U, 64U, 0x06U, 32U};
+    // A complete HID configuration must not be accepted as BOT/SCSI.
+    const uint8_t hid_configuration[] = {
+        9, 2, 34, 0, 1, 1, 0, 0x80, 50,
+        9, 4, 0, 0, 1, 3, 0, 0, 0,
+        9, 0x21, 0x11, 0x01, 0, 1, 0x22, 50, 0,
+        7, 5, 0x81, 3, 8, 0, 10,
+    };
+    found = sentinel;
+    assert(!find_bulk_only_scsi_interface(
+        hid_configuration, sizeof(hid_configuration), &found));
+    assert(same_interface(found, sentinel));
     uint8_t malformed[sizeof(configuration)]{};
     std::memcpy(malformed, configuration, sizeof(configuration));
 
@@ -78,6 +89,12 @@ void test_interface_parser() {
     found = sentinel;
     assert(!find_bulk_only_scsi_interface(
         malformed, sizeof(malformed), &found));
+    assert(same_interface(found, sentinel));
+
+    std::memcpy(malformed, configuration, sizeof(configuration));
+    malformed[23] |= 0x08U; // Bulk endpoints cannot request extra transactions.
+    found = sentinel;
+    assert(!find_bulk_only_scsi_interface(malformed, sizeof(malformed), &found));
     assert(same_interface(found, sentinel));
 
     std::memcpy(malformed, configuration, sizeof(configuration));
@@ -244,13 +261,13 @@ void test_read_capacity() {
         0x00, 0x0F, 0xFF, 0xFF,
         0x00, 0x00, 0x02, 0x00,
     };
-    scsi::ReadCapacity10Data parsed{};
+    scsi::Capacity parsed{};
     assert(scsi::parse_read_capacity10(capacity, sizeof(capacity), &parsed));
     assert(parsed.last_logical_block_address == UINT32_C(0x000FFFFF));
     assert(parsed.block_size == 512U);
     assert(parsed.block_count == UINT64_C(0x00100000));
 
-    const scsi::ReadCapacity10Data sentinel{
+    const scsi::Capacity sentinel{
         UINT32_C(0x11111111), UINT32_C(0x22222222), UINT64_C(0x33333333)};
     parsed = sentinel;
     uint8_t unsupported[sizeof(capacity)] = {
@@ -270,6 +287,53 @@ void test_read_capacity() {
     assert(same_capacity(parsed, sentinel));
 }
 
+void test_large_disk() {
+    uint8_t cdb[scsi::CDB16_SIZE]{};
+    assert(scsi::build_read_capacity16(cdb, sizeof(cdb)));
+    const uint8_t capacity_cdb[16] = {0x9E,0x10,0,0,0,0,0,0,0,0,0,0,0,32,0,0};
+    assert(std::memcmp(cdb, capacity_cdb, sizeof(cdb)) == 0);
+
+    uint8_t short_reply[] = {0xFF,0xFF,0xFF,0xFF,0,0,2,0};
+    uint8_t extended[32] = {0,0,0,1,0,0,1,9,0,0,2,0};
+    scsi::Capacity geometry{};
+    assert(scsi::needs_read_capacity16(short_reply, sizeof(short_reply)));
+    assert(scsi::parse_read_capacity16(short_reply, extended, sizeof(extended), &geometry));
+    assert(geometry.last_logical_block_address == UINT64_C(0x100000109));
+    assert(geometry.block_count == UINT64_C(0x10000010A) && geometry.block_size == 512U);
+    const auto previous = geometry;
+    assert(!scsi::parse_read_capacity16(short_reply, extended, 12U, &geometry));
+    extended[12] = 1U;
+    assert(!scsi::parse_read_capacity16(short_reply, extended, sizeof(extended), &geometry));
+    extended[12] = 0U;
+    extended[10] = 16U;
+    assert(!scsi::parse_read_capacity16(short_reply, extended, sizeof(extended), &geometry));
+    extended[10] = 2U;
+    std::memset(extended, 0xFF, 8U);
+    assert(!scsi::parse_read_capacity16(short_reply, extended, sizeof(extended), &geometry));
+    std::memset(extended, 0, 8U);
+    assert(!scsi::parse_read_capacity16(short_reply, extended, sizeof(extended), &geometry));
+    assert(same_capacity(geometry, previous));
+    short_reply[0] = 0U;
+    assert(!scsi::needs_read_capacity16(short_reply, sizeof(short_reply)));
+
+    assert(scsi::build_block_transfer(DataDirection::In, UINT32_MAX-1U, 2U,
+                                      cdb, sizeof(cdb)) == scsi::CDB10_SIZE);
+    assert(cdb[0] == 0x28U);
+    assert(scsi::build_block_transfer(DataDirection::Out, UINT32_MAX, 2U,
+                                      cdb, sizeof(cdb)) == scsi::CDB16_SIZE);
+    const uint8_t crossing[16] = {0x8A,0,0,0,0,0,0xFF,0xFF,0xFF,0xFF,0,0,0,2,0,0};
+    assert(std::memcmp(cdb, crossing, sizeof(cdb)) == 0);
+    assert(scsi::build_block_transfer(DataDirection::In, UINT64_C(0x123456789A), 8U,
+                                      cdb, sizeof(cdb)) == scsi::CDB16_SIZE);
+    const uint8_t high[16] = {0x88,0,0,0,0,0x12,0x34,0x56,0x78,0x9A,0,0,0,8,0,0};
+    assert(std::memcmp(cdb, high, sizeof(cdb)) == 0);
+    assert(!scsi::build_block_transfer(DataDirection::Out, UINT64_MAX, 2U, cdb, sizeof(cdb)));
+    assert(!scsi::build_block_transfer(DataDirection::In, UINT64_MAX, 1U, cdb, 10U));
+    assert(!scsi::build_block_transfer(DataDirection::None, 42U, 1U, cdb, sizeof(cdb)));
+    assert(!scsi::build_block_transfer(DataDirection::In, 42U, 0U, cdb, sizeof(cdb)));
+    assert(std::memcmp(cdb, high, sizeof(cdb)) == 0);
+}
+
 } // namespace
 
 int main() {
@@ -278,6 +342,7 @@ int main() {
     test_csw();
     test_scsi_cdbs();
     test_read_capacity();
+    test_large_disk();
     std::puts("USB Mass Storage BOT/SCSI protocol: PASS");
     return 0;
 }

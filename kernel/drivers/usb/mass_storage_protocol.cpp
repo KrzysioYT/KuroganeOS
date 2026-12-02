@@ -131,9 +131,7 @@ bool find_bulk_only_scsi_interface(
             if (descriptor_length < 7U) return false;
             const uint8_t address = descriptors[offset + 2U];
             const uint8_t attributes = descriptors[offset + 3U];
-            const uint16_t raw_packet = read_le16(descriptors + offset + 4U);
-            const uint16_t packet = static_cast<uint16_t>(
-                raw_packet & UINT16_C(0x07FF));
+            const uint16_t packet = read_le16(descriptors + offset + 4U);
             if (!endpoint_is_valid(address, attributes, packet)) {
                 invalid_candidate = true;
             } else if ((address & UINT8_C(0x80)) != 0U) {
@@ -268,6 +266,14 @@ bool build_read_capacity10(uint8_t* output, size_t capacity) {
     return publish_cdb(staged, sizeof(staged), output, capacity);
 }
 
+bool build_read_capacity16(uint8_t* output, size_t capacity) {
+    uint8_t staged[CDB16_SIZE]{};
+    staged[0] = 0x9EU; // SERVICE ACTION IN(16)
+    staged[1] = 0x10U; // READ CAPACITY(16)
+    write_be32(staged + 10U, CAPACITY16_REPLY_SIZE);
+    return publish_cdb(staged, sizeof(staged), output, capacity);
+}
+
 namespace {
 
 bool build_read_write10(
@@ -318,10 +324,33 @@ bool build_synchronize_cache10(uint8_t* output, size_t capacity) {
     return publish_cdb(staged, sizeof(staged), output, capacity);
 }
 
+size_t build_block_transfer(DataDirection direction, uint64_t first_lba,
+    uint16_t blocks, uint8_t* output, size_t capacity) {
+    if ((direction != DataDirection::In && direction != DataDirection::Out) ||
+        blocks == 0U || blocks - 1U > UINT64_MAX - first_lba) return 0U;
+    const bool read = direction == DataDirection::In;
+    if (first_lba + (blocks - 1U) <= UINT32_MAX) {
+        return build_read_write10(read ? 0x28U : 0x2AU,
+            static_cast<uint32_t>(first_lba), blocks, output, capacity) ? CDB10_SIZE : 0U;
+    }
+
+    uint8_t staged[CDB16_SIZE]{};
+    staged[0] = read ? 0x88U : 0x8AU;
+    write_be32(staged + 2U, static_cast<uint32_t>(first_lba >> 32U));
+    write_be32(staged + 6U, static_cast<uint32_t>(first_lba));
+    write_be32(staged + 10U, blocks);
+    return publish_cdb(staged, sizeof(staged), output, capacity) ? CDB16_SIZE : 0U;
+}
+
+bool needs_read_capacity16(const uint8_t* bytes, size_t length) {
+    return bytes != nullptr && length >= 8U && read_be32(bytes) == UINT32_MAX &&
+        read_be32(bytes + 4U) != 0U;
+}
+
 bool parse_read_capacity10(
     const uint8_t* bytes,
     size_t length,
-    ReadCapacity10Data* output) {
+    Capacity* output) {
     if (bytes == nullptr || output == nullptr || length < 8U) {
         return false;
     }
@@ -329,12 +358,27 @@ bool parse_read_capacity10(
     const uint32_t block_size = read_be32(bytes + 4U);
     if (last_lba == UINT32_MAX || block_size == 0U) return false;
 
-    const ReadCapacity10Data staged{
+    const Capacity staged{
         last_lba,
         block_size,
         static_cast<uint64_t>(last_lba) + UINT64_C(1),
     };
     *output = staged;
+    return true;
+}
+
+bool parse_read_capacity16(const uint8_t (&short_reply)[8], const uint8_t* bytes,
+    size_t length, Capacity* output) {
+    if (output == nullptr || bytes == nullptr || length < CAPACITY16_REPLY_SIZE ||
+        !needs_read_capacity16(short_reply, sizeof(short_reply))) return false;
+    const uint64_t last_lba = (static_cast<uint64_t>(read_be32(bytes)) << 32U) |
+        read_be32(bytes + 4U);
+    const uint32_t block_size = read_be32(bytes + 8U);
+    // Both responses must describe the same medium. BOT currently transfers
+    // plain logical blocks, without protection information.
+    if (last_lba < UINT32_MAX || last_lba == UINT64_MAX ||
+        block_size != read_be32(short_reply + 4U) || (bytes[12U] & 1U) != 0U) return false;
+    *output = {last_lba, block_size, last_lba + 1U};
     return true;
 }
 
