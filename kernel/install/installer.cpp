@@ -811,7 +811,7 @@ void run_interactive(
     }
 
     terminal::set_framebuffer_output(false);
-    terminal::println("[SETUP] KuroganeOS 3.3 dev media detected");
+    terminal::println("[SETUP] " KUROGANE_PRODUCT_STRING " media detected");
     terminal::write("[SETUP] package files: ");
     terminal::write_u64(payload.file_count);
     terminal::println();

@@ -1,9 +1,27 @@
 # KuroganeOS — stan rozwoju
 
-Aktualizacja: 2026-11-10. Gałąź robocza: `integration/flux8-reconciliation`,
-oparta na `origin/main` (`ace922e4`) i integrująca historię #55 → #56 → #57.
-To kandydat integracyjny; nie jest scalony do `main` ani zakwalifikowany jako
-wydanie 8.0.0.
+## Gałąź robocza i kwalifikacja z 3 grudnia 2026
+
+PR #61 (`agent/road-to-9-closeout-20261130`) integruje poprawki z #60
+na bazie Flux z #58. System zgłasza `7.0.0-dev`.
+
+| Sprawdzony commit | Zakres i wynik |
+| --- | --- |
+| #61 `9ce24107571f4bd963f98a354652263acdf54942` | [Przenośność 5.1–5.5, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47025386203), [sterowniki, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47025386129) i [Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47025386120). Na pobranym ISO logowanie i kliknięcie przypiętego Centrum sterowania otworzyły rzeczywiste okno w QEMU/UEFI 1280×800. Test dysku USB wykonał trzy odczyty i dwa zapisy ośmiu sektorów od LBA 4294967304. Porównanie całego dysku po odtworzeniu danych przeszło. |
+| #60 `1d188d110b111e0dc380be2a2de5fde95e207645` | [Sterowniki, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/46933463613). QEMU obejmuje cztery karty sieciowe oraz profil bez karty. |
+| #58 `505f8068197f438e32f72e4b8b485bfc3cf4e257` | [Pulpit Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/43951636405). Widoczny test VirtualBox na `d0bb7511` pozostaje przypisany do tamtego obrazu. |
+
+SHA-256 pobranego [ISO z #61](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47025386120/artifacts/15681523103)
+wynosi `9d8a93013779ae30ddbd31394e194932069568a8a7526cec32ec9810e4941ecf`.
+Fizyczny RTL8168 pozostaje bez logu COM1. Najbliższy otwarty wymóg 5.5 to
+Safe Mode na właściwym ISO z pakietem instalacyjnym. Trzeba sprawdzić,
+czy wybór S/F8 lub X w UEFI prowadzi do powłoki odzyskiwania i omija
+instalator oraz inicjalizację opcjonalnych urządzeń.
+
+## Kontekst integracji Flux z 10 listopada 2026
+
+Gałąź `integration/flux8-reconciliation` oparto na `origin/main` (`ace922e4`),
+integrując historię #55 → #56 → #57.
 
 ## Wersja i najbliższy cel
 
