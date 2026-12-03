@@ -3443,6 +3443,7 @@ bool progress_companion_lifecycle(Controller& controller) {
         HidLifecycle::ReleaseInput) {
         if (!flush_companion_input(companion)) return false;
         if (!retire_companion_slot(controller)) return false;
+        log::write(log::Level::Info, "USB", "companion HID disconnected; slot retired");
         return false;
     }
 

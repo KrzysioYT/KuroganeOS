@@ -7,7 +7,7 @@ import socket
 import time
 
 
-def run(path: str, action: str) -> None:
+def run(path: str, action: str, device_id: str = "kurogane_usb_keyboard") -> None:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.settimeout(5.0)
         client.connect(path)
@@ -27,7 +27,7 @@ def run(path: str, action: str) -> None:
                 if message.get("event") == "DEVICE_UNPLUG_GUEST_ERROR":
                     raise RuntimeError("QEMU rejected device removal")
                 if (message.get("event") == "DEVICE_DELETED" and
-                        message.get("data", {}).get("device") == "kurogane_usb_keyboard"):
+                        message.get("data", {}).get("device") == device_id):
                     deleted = True
                 return message
 
@@ -51,13 +51,13 @@ def run(path: str, action: str) -> None:
             # input handler. Send key-up only after that handler exists.
             if action == "add":
                 request("device_add", {"driver": "usb-kbd", "bus": "kurogane_xhci.0",
-                                       "id": "kurogane_usb_keyboard"})
+                                       "id": device_id})
             if action in ("hold-shift", "add"):
                 request("input-send-event", {"events": [{"type": "key", "data": {
                     "down": action == "hold-shift", "key": {"type": "qcode", "data": "shift"}
                 }}]})
             if action == "remove":
-                request("device_del", {"id": "kurogane_usb_keyboard"})
+                request("device_del", {"id": device_id})
                 deadline = time.monotonic() + 5.0
                 for _ in range(128):
                     if deleted:
@@ -76,5 +76,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("socket_path")
     parser.add_argument("action", choices=("hold-shift", "remove", "add"))
+    parser.add_argument("--device-id", default="kurogane_usb_keyboard")
     args = parser.parse_args()
-    run(args.socket_path, args.action)
+    run(args.socket_path, args.action, args.device_id)

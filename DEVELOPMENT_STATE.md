@@ -7,6 +7,7 @@ na bazie Flux z #58. System zgłasza `7.0.0-dev`.
 
 | Sprawdzony commit | Zakres i wynik |
 | --- | --- |
+| #61 `851a1dd77e1840aeb3619ce29cccbe8f6bc7fa4b` | [Przenośność 5.1–5.5, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47162684920), [Iron Shield, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47162685687), [Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47162684883). Z instalacyjnego ISO F8 i X prowadzą do powłoki z działającym Enterem przez PS/2 na czterech vCPU. Normalny start potwierdził uruchomienie procesu Ring-3 na AP. [ISO](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47162684883/artifacts/15755405856), SHA-256 `7dc6cbf8f687ea76f13292507e3dcb1d099dcd9228827b22a1da9e0f0d017987`. |
 | #61 `9ce24107571f4bd963f98a354652263acdf54942` | [Przenośność 5.1–5.5, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47025386203), [sterowniki, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47025386129) i [Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47025386120). Na pobranym ISO logowanie i kliknięcie przypiętego Centrum sterowania otworzyły rzeczywiste okno w QEMU/UEFI 1280×800. Test dysku USB wykonał trzy odczyty i dwa zapisy ośmiu sektorów od LBA 4294967304. Porównanie całego dysku po odtworzeniu danych przeszło. |
 | #60 `1d188d110b111e0dc380be2a2de5fde95e207645` | [Sterowniki, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/46933463613). QEMU obejmuje cztery karty sieciowe oraz profil bez karty. |
 | #58 `505f8068197f438e32f72e4b8b485bfc3cf4e257` | [Pulpit Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/43951636405). Widoczny test VirtualBox na `d0bb7511` pozostaje przypisany do tamtego obrazu. |
@@ -25,9 +26,17 @@ klawiatury PS/2, z zerową liczbą wykrytych urządzeń PCI i pominiętą sieci�
 Powłoka w tym teście przyjmuje wejście PS/2. Próba przez klawiaturę USB
 po pominięciu PCI pozostała bez odpowiedzi.
 
-Następny krok dla 5.2 to przetestowanie dwóch klawiatur na tym samym
-kontrolerze xHCI i sprawdzenie, czy odłączenie jednej zachowuje stan
-drugiej w zwykłej sesji.
+W QEMU z wyłączonym i8042 dwie klawiatury na portach 1 i 2 tego samego
+kontrolera xHCI zostały wykryte przed wejściem do Try. W dwóch osobnych
+startach odłączenie pierwszej, a potem drugiej na ekranie Login pozwoliło
+zalogować się pozostałą klawiaturą. Test potwierdza ciągłość wejścia
+w tym scenariuszu. Współdzielenie przytrzymanych modyfikatorów między
+klawiaturami wymaga odrębnego sprawdzenia.
+
+W trakcie próby z dwoma wyjściami graficznymi OVMF zakończył ładowanie
+komunikatem `ERROR: unsupported framebuffer`. Następny krok 5.4 to
+odnalezienie liniowego bufora obrazu, gdy konsola UEFI wskazuje inny
+protokół GOP, i ponowne uruchomienie tego samego profilu.
 
 ## Kontekst integracji Flux z 10 listopada 2026
 

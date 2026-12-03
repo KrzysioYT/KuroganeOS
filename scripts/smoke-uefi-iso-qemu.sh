@@ -3,7 +3,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/qualification/network-smoke-state.sh"
 
 usage() {
-    echo "usage: ./scripts/smoke-uefi-iso-qemu.sh MEDIA [--disk] [--persistent-disk] [--flux-lifecycle] [--flux-settings-write] [--flux-dock-order] [--flux-geometry-verify X,Y,W,H] [--accel tcg|kvm] [--cpu-model MODEL] [--smp CPUS] [--timeout SECONDS] [--nic none|e1000|e1000e|pcnet|virtio] [--virtio-vectors 0..2048] [--log-dir DIR] [--audio none|ac97|hda|ac97-fallback] [--nvme|--nvme-legacy-tag|--nvme-4k] [--virtio-block] [--no-ps2] [--usb-controller] [--usb-keyboard] [--usb-mouse] [--usb-tablet] [--usb-storage|--usb-storage-legacy-tag|--usb-storage-large] [--usb-root-hub] [--usb-hub-storage] [--usb-hub-two-storage] [--usb-hub-power] [--usb-hub-unsupported] [--usb-hotplug] [--usb-late-attach] [--require-network] [--require-tls] [--send-key-after-marker TEXT KEY] [--send-key-after-marker-count TEXT COUNT KEY ...] [--click-after-marker TEXT X Y ...] [--click-after-marker-count TEXT COUNT X Y ...] [--wheel-after-marker TEXT X Y up|down ...] [--screendump-after-marker TEXT OUTPUT.ppm] [--require-marker TEXT ...] [--require-marker-count TEXT COUNT ...]" >&2
+    echo "usage: ./scripts/smoke-uefi-iso-qemu.sh MEDIA [--disk] [--persistent-disk] [--flux-lifecycle] [--flux-settings-write] [--flux-dock-order] [--flux-geometry-verify X,Y,W,H] [--accel tcg|kvm] [--cpu-model MODEL] [--smp CPUS] [--timeout SECONDS] [--nic none|e1000|e1000e|pcnet|virtio] [--virtio-vectors 0..2048] [--log-dir DIR] [--audio none|ac97|hda|ac97-fallback] [--nvme|--nvme-legacy-tag|--nvme-4k] [--virtio-block] [--no-ps2] [--usb-controller] [--usb-keyboard] [--usb-keyboard-failover MARKER first|second] [--usb-mouse] [--usb-tablet] [--usb-storage|--usb-storage-legacy-tag|--usb-storage-large] [--usb-root-hub] [--usb-hub-storage] [--usb-hub-two-storage] [--usb-hub-power] [--usb-hub-unsupported] [--usb-hotplug] [--usb-late-attach] [--require-network] [--require-tls] [--send-key-after-marker TEXT KEY] [--send-key-after-marker-count TEXT COUNT KEY ...] [--click-after-marker TEXT X Y ...] [--click-after-marker-count TEXT COUNT X Y ...] [--wheel-after-marker TEXT X Y up|down ...] [--screendump-after-marker TEXT OUTPUT.ppm] [--require-marker TEXT ...] [--require-marker-count TEXT COUNT ...]" >&2
     exit 2
 }
 
@@ -22,6 +22,8 @@ nvme_fixture=""
 virtio_block=false
 no_ps2=false
 usb_keyboard=false
+remove_keyboard_marker=""
+remove_keyboard_port=""
 usb_mouse=false
 usb_tablet=false
 usb_storage=false
@@ -90,6 +92,10 @@ while (($#)); do
         --no-ps2) no_ps2=true; shift ;;
         --usb-controller) usb_controller=true; shift ;;
         --usb-keyboard) usb_controller=true; usb_keyboard=true; shift ;;
+        --usb-keyboard-failover)
+            [[ $# -ge 3 && -n "$2" && "$3" =~ ^(first|second)$ ]] || usage
+            usb_controller=true; usb_keyboard=true; no_ps2=true
+            remove_keyboard_marker="$2"; remove_keyboard_port="$3"; shift 3 ;;
         --usb-mouse) usb_controller=true; usb_mouse=true; shift ;;
         --usb-tablet) usb_controller=true; usb_tablet=true; shift ;;
         --usb-storage) usb_controller=true; usb_storage=true; shift ;;
@@ -905,6 +911,13 @@ fi
 usb_args=()
 usb_keyboard_port=""
 usb_mouse_port=""
+if [[ -n "$remove_keyboard_port" ]]; then
+    if $usb_root_hub || $usb_hotplug; then
+        echo "Keyboard failover needs both root keyboard ports and controls their removal." >&2
+        exit 2
+    fi
+    usb_keyboard_port=",port=1"
+fi
 if $usb_controller; then
     usb_args=(-device qemu-xhci,id=kurogane_xhci)
 fi
@@ -929,6 +942,9 @@ if $usb_keyboard; then
     usb_args+=(
         -device "usb-kbd,bus=kurogane_xhci.0,id=kurogane_usb_keyboard$usb_keyboard_port"
     )
+fi
+if [[ -n "$remove_keyboard_port" ]]; then
+    usb_args+=(-device "usb-kbd,bus=kurogane_xhci.0,id=kurogane_usb_keyboard_second,port=2")
 fi
 if $usb_mouse; then
     # The smoke helper selects this exact QEMU USB mouse before generating
@@ -1087,6 +1103,13 @@ deadline=$((SECONDS + timeout_seconds))
 while ((SECONDS < deadline)); do
     if [[ -f "$serial" ]]; then
         capture_pending_screenshots
+        if [[ -n "$remove_keyboard_marker" ]] && grep -Fq "$remove_keyboard_marker" "$serial"; then
+            usb_id=kurogane_usb_keyboard
+            if [[ "$remove_keyboard_port" == second ]]; then usb_id=kurogane_usb_keyboard_second; fi
+            python3 "$(dirname "${BASH_SOURCE[0]}")/qualification/usb-hotplug-qmp.py" \
+                "$qmp" remove --device-id "$usb_id"
+            remove_keyboard_marker=""
+        fi
         if $usb_hotplug; then
             usb_action=""
             case "$usb_hotplug_phase" in
