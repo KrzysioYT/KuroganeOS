@@ -1,9 +1,44 @@
 #include "../kernel/drivers/usb/xhci_route.hpp"
 #include <cassert>
 #include <cstdint>
+#include <initializer_list>
+
+namespace route = drivers::usb::xhci::route;
+namespace hub = drivers::usb::hub;
+
+static void check_single_tt_contexts() {
+    const route::Address child{2U, 1U, 7U};
+    uint32_t dw2 = UINT32_MAX;
+    for (auto speed : {hub::Speed::Low, hub::Speed::Full}) {
+        assert(route::usb2_child_tt(child, hub::Speed::High, 12U, speed, dw2));
+        assert(dw2 == 0x070CU); // Downstream port seven, parent slot twelve.
+        assert(route::usb2_child_tt(child, hub::Speed::Full, 12U, speed, dw2));
+        assert(dw2 == 0U);
+    }
+    assert(route::usb2_child_tt(child, hub::Speed::High, 12U, hub::Speed::High, dw2));
+    assert(dw2 == 0U);
+    dw2 = 0xDEADU;
+    assert(!route::usb2_child_tt(child, hub::Speed::Full, 12U, hub::Speed::High, dw2));
+    assert(!route::usb2_child_tt(child, hub::Speed::High, 0U, hub::Speed::Low, dw2));
+    assert(!route::usb2_child_tt({2U, 2U, 0x37U}, hub::Speed::High, 12U, hub::Speed::Low, dw2));
+    assert(dw2 == 0xDEADU);
+
+    hub::Descriptor hub_descriptor{};
+    hub_descriptor.port_count = 9U;
+    for (uint8_t think = 0U; think < 4U; ++think) {
+        hub_descriptor.tt_think_time = think;
+        uint32_t slot[] = {0x0A300000U, 0x00110000U, 0xAB030000U, UINT32_MAX};
+        route::configure_usb2_hub_context(slot, hub::Speed::High, hub_descriptor);
+        assert(slot[0] == 0x0C300000U && slot[1] == 0x09110000U);
+        assert(slot[2] == (0xAB000000U | static_cast<uint32_t>(think) << 16U));
+        assert(slot[3] == 0U);
+        route::configure_usb2_hub_context(slot, hub::Speed::Full, hub_descriptor);
+        assert(slot[2] == 0xAB000000U);
+    }
+}
 
 int main() {
-    namespace route = drivers::usb::xhci::route;
+    check_single_tt_contexts();
     route::Address root{7U, 0U, 0U};
     assert(route::valid(root));
     uint32_t dw0 = 0U, dw1 = 0U;

@@ -5,13 +5,28 @@
 
 namespace drivers::usb::hub {
 
-// Bounded USB 2.0 hub descriptor (type 0x29) parser. This is protocol
-// groundwork, not xHCI topology, TT scheduling or downstream enumeration.
+// Bounded USB 2.0 hub descriptor (type 0x29) parser.
 // xHCI route-string port numbers are four bits, so intentionally reject
 // hubs with more than 15 ports instead of silently truncating their route.
 constexpr uint8_t DESCRIPTOR_TYPE_USB2_HUB = 0x29U;
 constexpr uint8_t MAX_ROUTE_PORTS = 15U;
 constexpr size_t MAX_BITMAP_BYTES = 2U;
+
+// Standard USB 2 link speeds, using the xHCI default speed IDs.
+enum class Speed : uint8_t { Full = 1U, Low = 2U, High = 3U };
+
+constexpr bool valid_control_packet(Speed speed, uint8_t bytes) {
+    if (speed == Speed::Low) return bytes == 8U;
+    if (speed == Speed::High) return bytes == 64U;
+    return speed == Speed::Full &&
+        (bytes == 8U || bytes == 16U || bytes == 32U || bytes == 64U);
+}
+
+constexpr bool valid_bulk_packet(Speed speed, uint16_t bytes) {
+    if (speed == Speed::High) return bytes == 512U;
+    return speed == Speed::Full &&
+        (bytes == 8U || bytes == 16U || bytes == 32U || bytes == 64U);
+}
 
 enum class PowerMode : uint8_t {
     Ganged = 0U,
@@ -36,6 +51,7 @@ struct Descriptor {
     uint8_t port_count;
     PowerMode power_mode;
     OverCurrentMode overcurrent_mode;
+    uint8_t tt_think_time;
     uint8_t power_on_delay_2ms;
     uint8_t controller_current_ma;
     uint8_t bitmap_bytes;
@@ -78,6 +94,7 @@ inline ParseStatus parse_usb2_descriptor(
     parsed.port_count = ports;
     parsed.power_mode = static_cast<PowerMode>(power);
     parsed.overcurrent_mode = static_cast<OverCurrentMode>(overcurrent);
+    parsed.tt_think_time = static_cast<uint8_t>((characteristics >> 5U) & 3U);
     parsed.power_on_delay_2ms = source[5U];
     parsed.controller_current_ma = source[6U];
     parsed.bitmap_bytes = static_cast<uint8_t>(bytes);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include "hub_protocol.hpp"
 
 namespace drivers::usb::xhci::route {
 
@@ -59,5 +60,32 @@ inline bool slot_context_words(
     *dw0 = first;
     *dw1 = second;
     return true;
+}
+
+// xHCI 1.2 section 4.5.2. SET_CONFIGURATION selects alternate setting
+// zero (single TT). Only low/full-speed children of a high-speed hub
+// carry the parent slot and downstream port in their Address Device input.
+inline bool usb2_child_tt(const Address& child, hub::Speed parent_speed,
+                          uint8_t parent_slot, hub::Speed speed, uint32_t& dw2) {
+    if (!valid(child) || child.tiers != 1U || parent_slot == 0U ||
+        (parent_speed != hub::Speed::Full && parent_speed != hub::Speed::High) ||
+        (speed != hub::Speed::Low && speed != hub::Speed::Full &&
+         speed != hub::Speed::High) ||
+        (parent_speed == hub::Speed::Full && speed == hub::Speed::High)) return false;
+    dw2 = parent_speed == hub::Speed::High && speed != hub::Speed::High
+        ? (child.route_string << 8U) | parent_slot : 0U;
+    return true;
+}
+
+inline void configure_usb2_hub_context(uint32_t* slot, hub::Speed speed,
+                                       const hub::Descriptor& descriptor) {
+    slot[0U] |= UINT32_C(1) << 26U;    // Hub
+    slot[0U] &= ~(UINT32_C(1) << 25U); // MTT: alternate setting zero
+    slot[1U] = (slot[1U] & UINT32_C(0x00FFFFFF)) |
+        (static_cast<uint32_t>(descriptor.port_count) << 24U);
+    slot[2U] &= ~(UINT32_C(3) << 16U);
+    if (speed == hub::Speed::High)
+        slot[2U] |= static_cast<uint32_t>(descriptor.tt_think_time) << 16U;
+    slot[3U] = 0U; // Device address and slot state are controller-owned.
 }
 } // namespace drivers::usb::xhci::route

@@ -43,7 +43,7 @@ release and instrumented images.
 | Legacy PCnet | Guest DHCP/gateway and explicit fallback | Requalify on candidate |
 | Realtek RTL8111/8168 class | Production RTL81xx driver path, PCI model validation, DMA RX/TX, reset/timeout, link state, negative tests and supported physical execution | **DRAFT CODE / NOT QUALIFIED** — MMIO and DMA path added to PR #60, lacks real RTL8168 hardware runtime proof and power/reset stress |
 | Intel HDA + AC'97 | Hardware family selection, production PCM playback and failure fallback | The QEMU gate requires HDA codec and PCM DMA, then AC'97 selection and PCM DMA in a separate boot with a codec-less HDA controller. AC'97 readiness requires completion of a silent PCM descriptor and an acknowledged stop/reset. Physical codec and playback quality remain unverified. |
-| USB hubs, multi-device hotplug, wider HID | Enumeration through a hub, detach/re-attach, device churn, simultaneous keyboard/mouse and negative report validation | **DOWNSTREAM BOOT BLOCK I/O / NOT QUALIFIED** — xHCI addresses a full-speed storage child and reads its first sector. Only the tagged QEMU scratch fixture is eligible for a write, flush, readback and restore within the boot probe. CI compares the complete scratch image after QEMU exits and verifies direct HID and direct USB storage. Persistent binding, runtime downstream block I/O, high-speed hub TT scheduling and hub hotplug remain open. Physical hub qualification is blocked without suitable hardware. |
+| USB hubs, multi-device hotplug, wider HID | Enumeration through a hub, detach/re-attach, device churn, simultaneous keyboard/mouse and negative report validation | **DOWNSTREAM BOOT BLOCK I/O / NOT QUALIFIED** — xHCI addresses a full-speed storage child and reads its first sector. Only the tagged QEMU scratch fixture is eligible for a write, flush, readback and restore within the boot probe. CI compares the complete scratch image after QEMU exits and verifies direct HID and direct USB storage. The driver also builds single-TT contexts for a root-attached high-speed hub at boot. Physical TT transfers, persistent binding, runtime downstream block I/O and hub hotplug remain open. Physical hub qualification is blocked without suitable hardware. |
 | Device power management | PCI D-state lifecycle, PMCSR/PME and device-specific safe recovery; system-wide suspend/resume only if part of the accepted 7.0 contract | **PARTIAL** — the PR gate boots a separately instrumented image from the exact candidate SHA and requires four pre-bind D0 → D3hot → D0 cycles followed by E1000e DHCP and ICMP. PMCSR transactions check PCI identity and preserve unrelated live controls. Active-driver recovery and physical power transitions remain unverified. |
 | Error isolation and hardware inventory | Unsupported hardware explained without claiming functional driver; optional-device failure does not stop boot or damage storage | **PARTIAL** — the QEMU gate requires an unsupported downstream tablet to be identified and retired on port 1, then a storage read/write/restore on port 2 with direct keyboard/mouse still delivering input. Broader optional-device fault isolation remains open. |
 | Closeout regression | Full host, UBSan, kernel tests, clean IMG/ISO, real QEMU/OVMF with device-matrix logs, checksums and exact SHA | **OPEN** |
@@ -320,3 +320,28 @@ write. Its header specifies the test region and geometry, and it restores
 and verifies every original sector. The device matrix boots both the tagged
 scratch disk and an old read fixture containing nonzero data in sector one.
 It compares SHA-256 over each entire raw disk after QEMU exits.
+
+## USB 2.0 high-speed hubs
+
+During cold enumeration, xHCI configures the parent hub once. It uses the
+hub descriptor’s TT think time and the single-TT interface selected by
+SET_CONFIGURATION. Addressing a low/full-speed child includes its parent
+slot and downstream port. A native high-speed child uses a direct route and
+512-byte bulk endpoints. Full-speed storage retains its existing block probe.
+
+Host regressions cover the slot words, all four think times, speed-specific
+packet sizes and malformed bulk descriptors. The standard QEMU hub presents
+a full-speed link. Split transactions on a physical high-speed hub, multi-TT
+alternate settings and runtime hub attachment still need qualification.
+
+## USB disks with 64-bit sector addresses
+
+The USB Mass Storage driver follows a saturated READ CAPACITY(10) with READ
+CAPACITY(16). It validates sector size and capacity before registering the
+disk. Reads and writes use a 16-byte command if any sector in the request
+exceeds the 32-bit LBA range. Smaller transfers retain the 10-byte commands.
+
+The QEMU regression exposes a sparse 4,294,967,328-sector disk to the normal
+block registry. It verifies a reversible eight-sector write at LBA
+4,294,967,304, checks QEMU’s SCSI trace for the target address and compares
+the entire virtual disk with its original backing file after shutdown.

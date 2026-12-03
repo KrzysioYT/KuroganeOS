@@ -85,6 +85,8 @@ namespace scsi {
 
 constexpr size_t CDB6_SIZE = 6U;
 constexpr size_t CDB10_SIZE = 10U;
+constexpr size_t CDB16_SIZE = 16U;
+constexpr size_t CAPACITY16_REPLY_SIZE = 32U;
 
 bool build_test_unit_ready(uint8_t* output, size_t capacity);
 bool build_inquiry(
@@ -96,6 +98,7 @@ bool build_request_sense(
     uint8_t* output,
     size_t capacity);
 bool build_read_capacity10(uint8_t* output, size_t capacity);
+bool build_read_capacity16(uint8_t* output, size_t capacity);
 bool build_read10(
     uint32_t logical_block_address,
     uint16_t block_count,
@@ -108,19 +111,24 @@ bool build_write10(
     size_t capacity);
 bool build_synchronize_cache10(uint8_t* output, size_t capacity);
 
-struct ReadCapacity10Data {
-    uint32_t last_logical_block_address;
+// Returns the CDB length, or zero without modifying output on failure.
+size_t build_block_transfer(DataDirection direction, uint64_t first_lba,
+    uint16_t blocks, uint8_t* output, size_t capacity);
+
+struct Capacity {
+    uint64_t last_logical_block_address;
     uint32_t block_size;
     uint64_t block_count;
 };
 
-// READ CAPACITY (10) returns an 8-byte big-endian payload. A last-LBA value of
-// 0xFFFFFFFF requires READ CAPACITY (16), which this bounded foundation does
-// not yet claim, so it is rejected rather than exposing truncated geometry.
+// READ CAPACITY (10) returns a sentinel when a 16-byte command is needed.
+bool needs_read_capacity16(const uint8_t* bytes, size_t length);
 bool parse_read_capacity10(
     const uint8_t* bytes,
     size_t length,
-    ReadCapacity10Data* output);
+    Capacity* output);
+bool parse_read_capacity16(const uint8_t (&short_reply)[8], const uint8_t* bytes,
+    size_t length, Capacity* output);
 
 } // namespace scsi
 
