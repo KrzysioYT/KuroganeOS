@@ -57,6 +57,13 @@ Niepowodzenie wymaganego etapu wywołuje kontrolowany `boot_failure`, zapisuje `
 
 ## Safe mode
 
+Na instalacyjnym ISO klawisze S i F8 uruchamiają powłokę odzyskiwania,
+a X uruchamia diagnostykę. W obu przypadkach loader pomija `install.pkg`.
+Na komputerze wielordzeniowym kernel sprawdza scheduler, współpracę CPU
+i TLB. Test procesu `/apps/hello` wymaga zamontowanego woluminu użytkownika
+i jest pomijany w trybie odzyskiwania. Macierz QEMU sprawdza wejście do
+powłoki i odpowiedź na Enter przez PS/2.
+
 Loader zapisuje wybór użytkownika w polu `flags`; nie zmienia samego obrazu kernela. Kernel w safe mode:
 
 - nie skanuje PCI;

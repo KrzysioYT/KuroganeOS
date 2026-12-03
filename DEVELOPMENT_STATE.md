@@ -13,10 +13,21 @@ na bazie Flux z #58. System zgłasza `7.0.0-dev`.
 
 SHA-256 pobranego [ISO z #61](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47025386120/artifacts/15681523103)
 wynosi `9d8a93013779ae30ddbd31394e194932069568a8a7526cec32ec9810e4941ecf`.
-Fizyczny RTL8168 pozostaje bez logu COM1. Najbliższy otwarty wymóg 5.5 to
-Safe Mode na właściwym ISO z pakietem instalacyjnym. Trzeba sprawdzić,
-czy wybór S/F8 lub X w UEFI prowadzi do powłoki odzyskiwania i omija
-instalator oraz inicjalizację opcjonalnych urządzeń.
+Fizyczny RTL8168 pozostaje bez logu COM1.
+
+Na `b42c9dc7fc32c2bd04d2b2457e11c074a885a569` instalator wypisuje
+wersję z nagłówka kompilacji. [Test Flux](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47161403548)
+uruchomił Centrum sterowania z pulpitu, Files z lewego paska i Terminal
+przy użyciu wejścia USB. Osobny test odtworzył na poprzednim ISO błędne
+przejście z F8 do instalatora. Po poprawce lokalny QEMU/OVMF z czterema
+vCPU przeszedł do powłoki przez S, F8 i X. Każdy wariant przyjął Enter z
+klawiatury PS/2, z zerową liczbą wykrytych urządzeń PCI i pominiętą siecią.
+Powłoka w tym teście przyjmuje wejście PS/2. Próba przez klawiaturę USB
+po pominięciu PCI pozostała bez odpowiedzi.
+
+Następny krok dla 5.2 to przetestowanie dwóch klawiatur na tym samym
+kontrolerze xHCI i sprawdzenie, czy odłączenie jednej zachowuje stan
+drugiej w zwykłej sesji.
 
 ## Kontekst integracji Flux z 10 listopada 2026
 

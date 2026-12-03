@@ -951,25 +951,27 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle,
         return status;
     }
 
-    status = load_file(
-        services, image_handle, installer_path, &installation_package,
-        &installation_package_size, &installation_package_pages);
-    if (!EFI_ERROR(status)) {
-        if (installation_package_size > 16U * 1024U * 1024U) {
-            services->FreePages(
-                (EFI_PHYSICAL_ADDRESS)(UINTN)installation_package,
-                installation_package_pages);
+    if ((boot_flags & KUROGANE_BOOT_RECOVERY_FLAGS) == 0) {
+        status = load_file(
+            services, image_handle, installer_path, &installation_package,
+            &installation_package_size, &installation_package_pages);
+        if (!EFI_ERROR(status)) {
+            if (installation_package_size > 16U * 1024U * 1024U) {
+                services->FreePages(
+                    (EFI_PHYSICAL_ADDRESS)(UINTN)installation_package,
+                    installation_package_pages);
+                console_write(system_table,
+                              (const CHAR16*)L"ERROR: install.pkg too large\r\n");
+                return EFI_LOAD_ERROR;
+            }
+            boot_flags = KUROGANE_BOOT_FLAG_INSTALLER;
             console_write(system_table,
-                          (const CHAR16*)L"ERROR: install.pkg too large\r\n");
-            return EFI_LOAD_ERROR;
+                          (const CHAR16*)L"Installer package loaded\r\n");
+        } else if (status != EFI_NOT_FOUND) {
+            console_write(system_table,
+                          (const CHAR16*)L"ERROR: cannot load install.pkg\r\n");
+            return status;
         }
-        boot_flags = KUROGANE_BOOT_FLAG_INSTALLER;
-        console_write(system_table,
-                      (const CHAR16*)L"Installer package loaded\r\n");
-    } else if (status != EFI_NOT_FOUND) {
-        console_write(system_table,
-                      (const CHAR16*)L"ERROR: cannot load install.pkg\r\n");
-        return status;
     }
     status = load_kernel(
         services, kernel_file, kernel_file_size, &kernel);
