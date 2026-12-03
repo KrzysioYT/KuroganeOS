@@ -7,6 +7,7 @@ na bazie Flux z #58. System zgłasza `7.0.0-dev`.
 
 | Sprawdzony commit | Zakres i wynik |
 | --- | --- |
+| #61 `d590c074cac986ba993dadaab1501d3067bf75d1` | [Przenośność 5.1–5.5, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47217916805) i [Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47217916784). Pobrane [ISO](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47217916784/artifacts/15781740145) ma SHA-256 `f19d5792ec8f4c1499ccfa7a28749ddcf6117af892af55dd8db32810958c04bd`. Po odłączeniu dowolnej z dwóch klawiatur USB można wejść do Home drugą klawiaturą przy wyłączonym i8042. [Testy Iron Shield](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47217916749). |
 | #61 `851a1dd77e1840aeb3619ce29cccbe8f6bc7fa4b` | [Przenośność 5.1–5.5, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47162684920), [Iron Shield, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47162685687), [Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47162684883). Z instalacyjnego ISO F8 i X prowadzą do powłoki z działającym Enterem przez PS/2 na czterech vCPU. Normalny start potwierdził uruchomienie procesu Ring-3 na AP. [ISO](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47162684883/artifacts/15755405856), SHA-256 `7dc6cbf8f687ea76f13292507e3dcb1d099dcd9228827b22a1da9e0f0d017987`. |
 | #61 `9ce24107571f4bd963f98a354652263acdf54942` | [Przenośność 5.1–5.5, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47025386203), [sterowniki, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47025386129) i [Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47025386120). Na pobranym ISO logowanie i kliknięcie przypiętego Centrum sterowania otworzyły rzeczywiste okno w QEMU/UEFI 1280×800. Test dysku USB wykonał trzy odczyty i dwa zapisy ośmiu sektorów od LBA 4294967304. Porównanie całego dysku po odtworzeniu danych przeszło. |
 | #60 `1d188d110b111e0dc380be2a2de5fde95e207645` | [Sterowniki, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/46933463613). QEMU obejmuje cztery karty sieciowe oraz profil bez karty. |
@@ -33,10 +34,20 @@ zalogować się pozostałą klawiaturą. Test potwierdza ciągłość wejścia
 w tym scenariuszu. Współdzielenie przytrzymanych modyfikatorów między
 klawiaturami wymaga odrębnego sprawdzenia.
 
-W trakcie próby z dwoma wyjściami graficznymi OVMF zakończył ładowanie
-komunikatem `ERROR: unsupported framebuffer`. Następny krok 5.4 to
-odnalezienie liniowego bufora obrazu, gdy konsola UEFI wskazuje inny
-protokół GOP, i ponowne uruchomienie tego samego profilu.
+To samo pobrane ISO zatrzymało się na `ERROR: unsupported framebuffer`
+przed wejściem do jądra w QEMU z VGA i secondary-vga. Loader sprawdza teraz
+aktywny tryb konsoli, a w razie potrzeby pozostałe wyjścia GOP. W dwóch
+lokalnych uruchomieniach poprawki z Q35 i czterema vCPU sesja przeszła
+z instalatora przez Login do Home. Oba wyjścia miały 1280 × 800.
+Na aktywnym zmieniło się 97,7% składowych RGB między instalatorem i Home.
+Test hosta sprawdził wybór konsoli, pominięcie wadliwych trybów, dostęp
+do pojedynczego GOP i zwolnienie listy uchwytów. Przeszedł również z UBSan.
+
+Następna praca 5.2 dotyczy skrótów z dwóch klawiatur. W tym profilu
+`Ctrl+Alt+F7` na jednej klawiaturze otwiera Ustawienia, lecz trzymanie
+modyfikatorów na pierwszej i naciśnięcie F7 na drugiej gubi skrót.
+Profil z dwiema kartami pozwala skierować każdy klawisz do wybranego
+urządzenia USB i sprawdzić, które okno rzeczywiście otworzył pulpit.
 
 ## Kontekst integracji Flux z 10 listopada 2026
 

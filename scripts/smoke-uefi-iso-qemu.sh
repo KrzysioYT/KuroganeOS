@@ -3,7 +3,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/qualification/network-smoke-state.sh"
 
 usage() {
-    echo "usage: ./scripts/smoke-uefi-iso-qemu.sh MEDIA [--disk] [--persistent-disk] [--flux-lifecycle] [--flux-settings-write] [--flux-dock-order] [--flux-geometry-verify X,Y,W,H] [--accel tcg|kvm] [--cpu-model MODEL] [--smp CPUS] [--timeout SECONDS] [--nic none|e1000|e1000e|pcnet|virtio] [--virtio-vectors 0..2048] [--log-dir DIR] [--audio none|ac97|hda|ac97-fallback] [--nvme|--nvme-legacy-tag|--nvme-4k] [--virtio-block] [--no-ps2] [--usb-controller] [--usb-keyboard] [--usb-keyboard-failover MARKER first|second] [--usb-mouse] [--usb-tablet] [--usb-storage|--usb-storage-legacy-tag|--usb-storage-large] [--usb-root-hub] [--usb-hub-storage] [--usb-hub-two-storage] [--usb-hub-power] [--usb-hub-unsupported] [--usb-hotplug] [--usb-late-attach] [--require-network] [--require-tls] [--send-key-after-marker TEXT KEY] [--send-key-after-marker-count TEXT COUNT KEY ...] [--click-after-marker TEXT X Y ...] [--click-after-marker-count TEXT COUNT X Y ...] [--wheel-after-marker TEXT X Y up|down ...] [--screendump-after-marker TEXT OUTPUT.ppm] [--require-marker TEXT ...] [--require-marker-count TEXT COUNT ...]" >&2
+    echo "usage: ./scripts/smoke-uefi-iso-qemu.sh MEDIA [--disk] [--persistent-disk] [--flux-lifecycle] [--flux-settings-write] [--flux-dock-order] [--flux-geometry-verify X,Y,W,H] [--accel tcg|kvm] [--cpu-model MODEL] [--smp CPUS] [--timeout SECONDS] [--nic none|e1000|e1000e|pcnet|virtio] [--virtio-vectors 0..2048] [--log-dir DIR] [--audio none|ac97|hda|ac97-fallback] [--dual-display] [--nvme|--nvme-legacy-tag|--nvme-4k] [--virtio-block] [--no-ps2] [--usb-controller] [--usb-keyboard] [--usb-keyboard-failover MARKER first|second] [--usb-mouse] [--usb-tablet] [--usb-storage|--usb-storage-legacy-tag|--usb-storage-large] [--usb-root-hub] [--usb-hub-storage] [--usb-hub-two-storage] [--usb-hub-power] [--usb-hub-unsupported] [--usb-hotplug] [--usb-late-attach] [--require-network] [--require-tls] [--send-key-after-marker TEXT KEY] [--send-key-after-marker-count TEXT COUNT KEY ...] [--click-after-marker TEXT X Y ...] [--click-after-marker-count TEXT COUNT X Y ...] [--wheel-after-marker TEXT X Y up|down ...] [--screendump-after-marker TEXT OUTPUT.ppm] [--screendump-display-after-marker TEXT DEVICE OUTPUT.ppm] [--require-marker TEXT ...] [--require-marker-count TEXT COUNT ...]" >&2
     exit 2
 }
 
@@ -18,6 +18,7 @@ nic_model="none"
 virtio_vectors=""
 log_dir=""
 audio_model="none"
+display_args=()
 nvme_fixture=""
 virtio_block=false
 no_ps2=false
@@ -69,6 +70,7 @@ wheel_direction=()
 wheel_sent=()
 screendump_markers=()
 screendump_paths=()
+screendump_devices=()
 screendump_sent=()
 require_markers=()
 require_marker_count_markers=()
@@ -85,6 +87,7 @@ while (($#)); do
         --virtio-vectors) [[ $# -ge 2 && -n "$2" ]] || usage; virtio_vectors="$2"; shift 2 ;;
         --log-dir) [[ $# -ge 2 && -n "$2" ]] || usage; log_dir="$2"; shift 2 ;;
         --audio) [[ $# -ge 2 ]] || usage; audio_model="$2"; shift 2 ;;
+        --dual-display) display_args=(-vga none -device VGA,id=screen1 -device secondary-vga,id=screen2); shift ;;
         --nvme) nvme_fixture=scratch; shift ;;
         --nvme-legacy-tag) nvme_fixture=legacy-tag; shift ;;
         --nvme-4k) nvme_fixture=4k; shift ;;
@@ -159,9 +162,17 @@ while (($#)); do
             wheel_sent+=(false)
             shift 5
             ;;
-        --screendump-after-marker)
-            [[ $# -ge 3 && -n "$2" && -n "$3" && "$3" == *.ppm ]] || usage
+        --screendump-after-marker|--screendump-display-after-marker)
+            [[ $# -ge 3 && -n "$2" ]] || usage
             screendump_markers+=("$2")
+            if [[ "$1" == --screendump-display-after-marker ]]; then
+                [[ $# -ge 4 && -n "$3" ]] || usage
+                screendump_devices+=("$3")
+                shift
+            else
+                screendump_devices+=("")
+            fi
+            [[ "$3" == *.ppm ]] || usage
             screendump_paths+=("$3")
             screendump_sent+=(false)
             shift 3
@@ -372,14 +383,19 @@ marker_occurrences() {
 
 capture_pending_screenshots() {
     local index marker
+    local -a device_arg
     for index in "${!screendump_markers[@]}"; do
         if [[ "${screendump_sent[$index]}" == true ]]; then
             continue
         fi
         marker="${screendump_markers[$index]}"
         if grep -Fq "$marker" "$serial"; then
+            device_arg=()
+            if [[ -n "${screendump_devices[$index]}" ]]; then
+                device_arg=("${screendump_devices[$index]}")
+            fi
             python3 "$(dirname "${BASH_SOURCE[0]}")/qualification/qmp-screendump.py" \
-                "$qmp" "${screendump_paths[$index]}"
+                "$qmp" "${screendump_paths[$index]}" "${device_arg[@]}"
             screendump_sent[$index]=true
             echo "[uefi-qemu] captured frame after marker: $marker"
         fi
@@ -1081,6 +1097,7 @@ qemu-system-x86_64 \
     -qmp "unix:$qmp,server=on,wait=off" \
     -display none \
     "${network_args[@]}" \
+    "${display_args[@]}" \
     "${audio_args[@]}" \
     "${nvme_args[@]}" \
     "${virtio_block_args[@]}" \

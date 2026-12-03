@@ -251,6 +251,17 @@ typedef EFI_STATUS (EFIAPI *EFI_HANDLE_PROTOCOL)(
     EFI_HANDLE handle,
     const EFI_GUID* protocol,
     VOID** interface);
+typedef enum {
+    AllHandles,
+    ByRegisterNotify,
+    ByProtocol
+} EFI_LOCATE_SEARCH_TYPE;
+typedef EFI_STATUS (EFIAPI *EFI_LOCATE_HANDLE_BUFFER)(
+    EFI_LOCATE_SEARCH_TYPE search_type,
+    const EFI_GUID* protocol,
+    VOID* search_key,
+    UINTN* count,
+    EFI_HANDLE** buffer);
 typedef EFI_STATUS (EFIAPI *EFI_LOCATE_PROTOCOL)(
     const EFI_GUID* protocol,
     VOID* registration,
@@ -298,7 +309,7 @@ typedef struct {
     VOID* CloseProtocol;
     VOID* OpenProtocolInformation;
     VOID* ProtocolsPerHandle;
-    VOID* LocateHandleBuffer;
+    EFI_LOCATE_HANDLE_BUFFER LocateHandleBuffer;
     EFI_LOCATE_PROTOCOL LocateProtocol;
     VOID* InstallMultipleProtocolInterfaces;
     VOID* UninstallMultipleProtocolInterfaces;
@@ -355,6 +366,8 @@ _Static_assert(offsetof(EFI_BOOT_SERVICES, HandleProtocol) == 152,
                "UEFI HandleProtocol offset");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, ExitBootServices) == 232,
                "UEFI ExitBootServices offset");
+_Static_assert(offsetof(EFI_BOOT_SERVICES, LocateHandleBuffer) == 312,
+               "UEFI LocateHandleBuffer offset");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, LocateProtocol) == 320,
                "UEFI LocateProtocol offset");
 _Static_assert(offsetof(EFI_SYSTEM_TABLE, BootServices) == 96,
