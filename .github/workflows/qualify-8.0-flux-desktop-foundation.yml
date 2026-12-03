@@ -188,6 +188,10 @@ jobs:
             tests/test_framebuffer_text.cpp kernel/drivers/framebuffer.cpp \
             -o build/tests/desktop/framebuffer-text-ubsan
           build/tests/desktop/framebuffer-text-ubsan
+          c++ -std=c++17 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -Isdk/include \
+            tests/test_ui_hidpi.cpp kernel/drivers/framebuffer.cpp kernel/ui/ui.cpp \
+            -o build/tests/desktop/ui-hidpi-ubsan
+          build/tests/desktop/ui-hidpi-ubsan
       - name: Assert actual authenticated Files launch is in QEMU contract
         run: |
           python3 tests/test_flux8_application_smoke.py

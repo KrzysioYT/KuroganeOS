@@ -790,7 +790,8 @@ void dock_bar(const Rect& bounds, size_t running_count) {
     red_chevron(bounds.x + bounds.width / 2, bounds.y + 5);
 }
 
-void dock_item(const Rect& bounds, DockIcon icon, bool running, bool focused) {
+static void draw_dock_item(const Rect& bounds, DockIcon icon, bool running, bool focused,
+                           uint32_t icon_scale_percent) {
     if (bounds.width <= 0 || bounds.height <= 0) return;
     if (gStyleId == KU_FLUX_STYLE_MODERN) {
         const graphics::Color surface = focused ? kTheme.panel
@@ -798,7 +799,7 @@ void dock_item(const Rect& bounds, DockIcon icon, bool running, bool focused) {
         modern_surface(bounds, surface,
             focused ? kRedMuted : kTheme.border, 9U);
         dock_icon(bounds, icon, focused ? kTheme.text : kTheme.text_muted,
-                  focused || running ? kTheme.accent : kRedMuted);
+                  focused || running ? kTheme.accent : kRedMuted, icon_scale_percent);
         if (running) graphics::fill_rect(bounds.x + bounds.width / 2 - 3,
             bounds.y + bounds.height - 4, 6, 2, kTheme.accent);
         return;
@@ -816,12 +817,51 @@ void dock_item(const Rect& bounds, DockIcon icon, bool running, bool focused) {
     if (focused) graphics::fill_rect(bounds.x + 8, bounds.y, bounds.width - 16, 2, kRedBright);
     dock_icon(bounds, icon,
               focused ? kTheme.text : kTheme.text_muted,
-              focused || running ? kRedHot : kRedMuted);
+              focused || running ? kRedHot : kRedMuted, icon_scale_percent);
     if (running) {
         graphics::fill_rect(bounds.x + bounds.width / 2 - 3,
                             bounds.y + bounds.height - 5, 7, 2,
                             focused ? kRedBright : kRedMuted);
     }
+}
+
+void dock_item(const Rect& bounds, DockIcon icon, bool running, bool focused) {
+    draw_dock_item(bounds, icon, running, focused, 100U);
+}
+
+void desktop_shortcut(const Rect& bounds, DockIcon icon, const char* label,
+                      bool running, bool focused) {
+    if (bounds.width < 5 || bounds.height < 5) return;
+    const WindowChromeMetrics metrics{desktop_text_scale_percent()};
+    const int32_t line_height = metrics.pixels(11);
+    const int32_t gap = bounds.height / 8 < metrics.pixels(11)
+        ? bounds.height / 8 : metrics.pixels(11);
+    const int32_t available = bounds.height - line_height - gap;
+    int32_t size = available < metrics.pixels(42) ? available : metrics.pixels(42);
+    if (size > bounds.width) size = bounds.width;
+    int32_t icon_x = bounds.x + (bounds.width - size) / 2;
+    int32_t icon_y = bounds.y;
+    int32_t label_x = bounds.x + 2;
+    int32_t label_y = bounds.y + size + gap;
+    if (size < 24) {
+        // A short tile keeps its pictogram beside the label.
+        size = bounds.width / 3 < bounds.height - 4 ? bounds.width / 3 : bounds.height - 4;
+        icon_x = bounds.x + 2;
+        icon_y = bounds.y + (bounds.height - size) / 2;
+        label_x = icon_x + size + 3;
+        label_y = bounds.y + (bounds.height - line_height) / 2;
+    }
+
+    graphics::set_clip(bounds.x, bounds.y, bounds.width, bounds.height);
+    draw_dock_item({icon_x, icon_y, size, size}, icon, running, focused, metrics.scale);
+    const int32_t label_width = bounds.x + bounds.width - 2 - label_x;
+    if (label_width > 0) {
+        const int32_t text_width = static_cast<int32_t>(graphics::measure_text_width(label));
+        if (text_width < label_width) label_x += (label_width - text_width) / 2;
+        graphics::draw_text_ellipsized(label_x, label_y, label, static_cast<uint32_t>(label_width),
+                                       kTheme.text, kTheme.desktop, 1U, true, graphics::TextWeight::Normal);
+    }
+    graphics::reset_clip();
 }
 
 void dock_task(const Rect& bounds, const char* title, bool focused, bool minimized) {

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 namespace {
 constexpr uint32_t WIDTH = 600U;
@@ -48,6 +49,33 @@ IconExtent draw_home_icon(uint32_t scale_percent, uint32_t style) {
     }
     return extent;
 }
+
+void check_shortcut_raster(const ui::Rect& tile) {
+    constexpr uint32_t background = 0x00192f30;
+    graphics::clear(background);
+    ui::desktop_shortcut(tile, ui::DockIcon::Files, "", true, true);
+    static uint32_t icon_only[WIDTH * HEIGHT];
+    std::memcpy(icon_only, g_pixels, sizeof(g_pixels));
+    size_t icon_pixels = 0;
+    ui::desktop_shortcut(tile, ui::DockIcon::Files, "FILES", true, true);
+    size_t label_pixels = 0;
+    for (uint32_t y = 0; y < HEIGHT; ++y) {
+        for (uint32_t x = 0; x < WIDTH; ++x) {
+            const auto offset = y * WIDTH + x;
+            const auto pixel = g_pixels[offset];
+            const int32_t dx = static_cast<int32_t>(x) - tile.x;
+            const int32_t dy = static_cast<int32_t>(y) - tile.y;
+            if (dx < 0 || dy < 0 || dx >= tile.width || dy >= tile.height) {
+                assert(pixel == background);
+                assert(icon_only[offset] == background);
+            } else {
+                if (icon_only[offset] != background) ++icon_pixels;
+                if (pixel != icon_only[offset]) ++label_pixels;
+            }
+        }
+    }
+    assert(icon_pixels > 0 && label_pixels > 0);
+}
 }
 
 int main() {
@@ -69,6 +97,9 @@ int main() {
         assert(standard.max_x > 0 && standard.max_y > 0);
         for (const uint32_t scale : scales) {
             const IconExtent extent = draw_home_icon(scale, style);
+            check_shortcut_raster({19, 17, 54, 31});
+            check_shortcut_raster({19, 17, static_cast<int32_t>(76 * scale / 100),
+                                   static_cast<int32_t>(78 * scale / 100)});
             const int32_t expected_x = static_cast<int32_t>(
                 (static_cast<int64_t>(standard.max_x) * scale + 50) / 100);
             const int32_t expected_y = static_cast<int32_t>(
