@@ -102,6 +102,7 @@ echo "[host-tests] python:       $HOST_PYTHON"
 RELEASE_VERSION="$(bash scripts/read-version.sh common/version.h)"
 grep -Fq "KuroganeOS $RELEASE_VERSION" dist/release-notes.txt
 bash tests/test_network_smoke_state.sh
+bash tests/test_qemu_input_actions.sh
 
 "$HOST_PYTHON" tests/test_mouse_first_apps.py
 "$HOST_PYTHON" tests/test_virtualbox_input_profile.py

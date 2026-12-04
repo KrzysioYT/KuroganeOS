@@ -17,10 +17,13 @@ bool submit_key(const drivers::keyboard::KeyEvent& event) {
     delivered[submitted++] = event;
     return true;
 }
-bool submit_mouse(const drivers::mouse::Sample&) {
+bool submit_mouse(const drivers::mouse::Sample&, drivers::device::DeviceId) {
     return true;
 }
-bool submit_absolute_pointer(const AbsolutePointerSample&) {
+bool submit_absolute_pointer(const AbsolutePointerSample&, drivers::device::DeviceId) {
+    return true;
+}
+bool release_pointer(drivers::device::DeviceId) {
     return true;
 }
 }

@@ -102,11 +102,17 @@ class Harness:
         self.execute('send-key', {'keys': [{'type': 'qcode', 'data': key} for key in keys], 'hold-time': 100})
         time.sleep(.2)
 
+    def input_events(self, events, display=None):
+        arguments = {'events': events}
+        if display is not None:
+            arguments.update(device=display, head=0)
+        self.execute('input-send-event', arguments)
+
     def run_split_keyboards(self):
         def keys(display, down, *names):
             events = [{'type': 'key', 'data': {
                 'down': down, 'key': {'type': 'qcode', 'data': name}}} for name in names]
-            self.execute('input-send-event', {'device': display, 'head': 0, 'events': events})
+            self.input_events(events, display)
             time.sleep(.2)
 
         def tap(display, name):
@@ -132,19 +138,48 @@ class Harness:
                 keys(modifiers, False, 'alt', 'ctrl')
         (self.output / 'keyboard-chords.json').write_text(json.dumps(self.results, indent=2) + '\n')
 
-    def pointer(self, info, x, y):
+    def pointer(self, info, x, y, display=None):
         # The guest floors tablet samples. Round the encoded value upwards
         # so a test that targets a one-pixel edge hits that exact pixel.
         dx, dy = info['sw'] - 1, info['sh'] - 1
         assert 0 <= x <= dx and 0 <= y <= dy
-        self.execute('input-send-event', {'events': [
+        self.input_events([
             {'type': 'abs', 'data': {'axis': 'x', 'value': (x * 32767 + dx - 1) // dx}},
-            {'type': 'abs', 'data': {'axis': 'y', 'value': (y * 32767 + dy - 1) // dy}}]})
+            {'type': 'abs', 'data': {'axis': 'y', 'value': (y * 32767 + dy - 1) // dy}}], display)
         time.sleep(.15)
 
-    def button(self, down):
-        self.execute('input-send-event', {'events': [{'type': 'btn', 'data': {'button': 'left', 'down': down}}]})
+    def button(self, down, display=None):
+        self.input_events([{'type': 'btn', 'data': {'button': 'left', 'down': down}}], display)
         time.sleep(.15)
+
+    def run_split_pointers(self):
+        self.wait_marker('installer: select setup mode:')
+        self.key('ret')
+        self.wait_marker('[TEST] live_login_profile: PASS')
+        self.key('ret')
+        self.wait_marker('[SESSION] flux_home_first_frame: PASS')
+        start = self.mark()
+        self.key('ctrl', 'alt', 'f2')
+        window = self.wait(start, 'present', app=1)
+        for unplug in (False, True):
+            x = window['x'] + window['w'] // 2
+            y = window['y'] + 12
+            for display in ('screen2', 'screen1'):
+                self.pointer(window, x, y, display)
+            self.button(True, 'screen1')
+            start = self.mark()
+            if unplug:
+                # Both tablets hold Left. Removing the first must keep the grab.
+                self.button(True, 'screen2')
+                self.execute('device_del', {'id': 'kurogane_usb_tablet'})
+                self.wait_marker('HID device disconnected; slot retired')
+            self.pointer(window, x + 70, y + 55, 'screen2')
+            self.button(False, 'screen2' if unplug else 'screen1')
+            moved = self.wait(start, 'move', app=1, window=window['id'])
+            if (moved['x'], moved['y']) != (window['x'] + 70, window['y'] + 55):
+                raise RuntimeError(f'Terminal drag lost across USB pointers: {window} -> {moved}')
+            window = moved
+        (self.output / 'pointer-drags.json').write_text(json.dumps(self.results, indent=2) + '\n')
 
     def scroll_down(self, info, x, y, steps):
         self.pointer(info, x, y)
@@ -735,8 +770,11 @@ def main():
     for field in ('qmp', 'serial', 'output'):
         parser.add_argument('--' + field, required=True)
     parser.add_argument('--timeout', type=float, default=180)
-    parser.add_argument('--split-keyboards', action='store_true',
-                        help='route shortcuts across two display-bound USB keyboards')
+    split = parser.add_mutually_exclusive_group()
+    split.add_argument('--split-keyboards', action='store_true',
+                       help='route shortcuts across two display-bound USB keyboards')
+    split.add_argument('--split-pointers', action='store_true',
+                       help='drag a window across USB pointers and unplug a button owner')
     parser.add_argument('--settings-write', action='store_true',
                         help='also activate and save themes; requires writable root')
     parser.add_argument('--settings-session', action='store_true',
@@ -767,6 +805,8 @@ def main():
     try:
         if args.split_keyboards:
             harness.run_split_keyboards()
+        elif args.split_pointers:
+            harness.run_split_pointers()
         else:
             harness.run()
     finally:

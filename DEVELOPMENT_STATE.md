@@ -7,6 +7,7 @@ na bazie Flux z #58. System zgłasza `7.0.0-dev`.
 
 | Sprawdzony commit | Zakres i wynik |
 | --- | --- |
+| #61 `ba20e137e4744ece53ec57517e2b81226e0b13b0` | [Przenośność, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47357598851), [Iron Shield, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47357598800). [Flux](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47357598835/job/145126182132) przerwał próbę z uszkodzonymi ustawieniami na ekranie logowania. [Testowe ISO Iron Shield](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47357598800/artifacts/15852919201), SHA-256 `6ae02b6353af02146ad01526cf2ce477572e0eebc3790eca3ba8b3726dd2ae6a`. |
 | #61 `8812c4dfd5f2bce0143a5d39f398ddff9c45621c` | [Przenośność, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47297818691), [Iron Shield, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47297818656), [Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47297818716). [ISO z Actions](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47297818716/artifacts/15823209479), SHA-256 `4e5c135d7ddb0c4ec43daa090da486697771d3e8c6d61ec360273d81f1966dd3`. Lokalny QEMU na pobranym ISO potwierdził start z dwoma wyjściami GOP oraz wejście do Home po odłączeniu pierwszej klawiatury. |
 | #61 `d590c074cac986ba993dadaab1501d3067bf75d1` | [Przenośność 5.1–5.5, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47217916805) i [Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47217916784). Pobrane [ISO](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47217916784/artifacts/15781740145) ma SHA-256 `f19d5792ec8f4c1499ccfa7a28749ddcf6117af892af55dd8db32810958c04bd`. Po odłączeniu dowolnej z dwóch klawiatur USB można wejść do Home drugą klawiaturą przy wyłączonym i8042. [Iron Shield, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47217916749). |
 | #61 `851a1dd77e1840aeb3619ce29cccbe8f6bc7fa4b` | [Przenośność 5.1–5.5, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47162684920), [Iron Shield, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47162685687), [Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47162684883). Z instalacyjnego ISO F8 i X prowadzą do powłoki z działającym Enterem przez PS/2 na czterech vCPU. Normalny start potwierdził uruchomienie procesu Ring-3 na AP. [ISO](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47162684883/artifacts/15755405856), SHA-256 `7dc6cbf8f687ea76f13292507e3dcb1d099dcd9228827b22a1da9e0f0d017987`. |
@@ -51,10 +52,26 @@ i nowe okna. Przeszły testy hosta i UBSan dla raportów USB. SHA-256
 lokalnego ISO do tej próby wynosi
 `8a0e15d881f52de585a4c4539daeffb00a1eeb0263fb584b252d833f892ed489`.
 
-Następny otwarty przypadek 5.2 obejmuje dwa tablety USB. Przytrzymanie
-lewego przycisku na pierwszym i przesunięcie wskaźnika drugim pozostawia
-okno Terminala w miejscu. W próbie kontrolnej jednym tabletem to samo
-okno przesunęło się o 70 × 55 pikseli.
+Dwa tablety USB mogą teraz wspólnie przeciągać okno. W QEMU/UEFI
+Terminal przesunął się z (235, 155) do (305, 210), gdy pierwszy tablet
+trzymał lewy przycisk, a drugi wysyłał ruch. Gdy oba trzymały przycisk,
+odłączenie pierwszego pozwoliło drugiemu przeciągnąć to samo okno do
+(375, 265). Przeszły testy kolejki wejścia, ponawiania zdarzeń i xHCI.
+SHA-256 lokalnego ISO do tej próby wynosi
+`52d6ef910e0d848bf315814fb858e58f53a6f1a8ebcead9bdd0597ebd9a5aae7`.
+
+W nieudanej próbie Flux na `ba20e13` zapis QMP wykazał kolejność
+`u x 8 Enter f l` dla testowej sekwencji `f l u x 8 Enter`. Znacznik
+gotowości pojawił się w połowie przeglądania listy. Sterownik testu
+odczytuje teraz jeden stan portu szeregowego na przebieg listy. Test hosta
+wymusza nadejście znacznika pomiędzy poleceniami i sprawdza kolejność
+oraz jednokrotne dostarczenie. Ponowna kwalifikacja wymaga uruchomienia
+pełnego scenariusza Flux.
+
+Następne wymaganie 5.3 dotyczy wymiany celu instalacji USB. Na pobranym
+`8812c4d` po wpisaniu INSTALL, odłączeniu dysku i dołączeniu innego
+o tej samej geometrii samo naciśnięcie Enter zapisało GPT na nowym dysku.
+Próbę wykonano na dwóch jednorazowych obrazach QEMU.
 
 ## Kontekst integracji Flux z 10 listopada 2026
 

@@ -148,6 +148,22 @@ jobs:
             --require-marker '[TEST] flux_files_readdir: PASS'
           test -s "$evidence/keyboard-chords.json"
 
+      - name: Drag a live Terminal with two USB pointers and unplug a button owner
+        shell: bash
+        run: |
+          set -euo pipefail
+          iso="dist/KuroganeOS-$(bash scripts/read-version.sh)-x86_64.iso"
+          evidence=build/tests/universal-input-pointer-pair
+          mkdir -p "$evidence"
+          git rev-parse HEAD > "$evidence/source-sha.txt"
+          sha256sum "$iso" > "$evidence/iso-sha256.txt"
+          bash scripts/smoke-uefi-iso-qemu.sh "$iso" --smp 4 --nic none \
+            --usb-pointer-pair --log-dir "$evidence" --timeout 150 \
+            --require-marker-count '[TEST] xhci_report_pointer_enumeration: PASS' 2 \
+            --require-marker-count '[TEST] usb_hid_report_pointer_input: PASS' 2 \
+            --require-marker 'HID device disconnected; slot retired'
+          test -s "$evidence/pointer-drags.json"
+
       - name: Record source and tested release image identity
         run: |
           set -euo pipefail
@@ -163,4 +179,5 @@ jobs:
           path: |
             build/tests/universal-input-tablet
             build/tests/universal-input-keyboards
+            build/tests/universal-input-pointer-pair
           if-no-files-found: warn

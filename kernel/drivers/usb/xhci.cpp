@@ -427,6 +427,9 @@ Status remove_hid_devices(Controller* controller) {
                      KStatus::Ok)) {
                 return Status::ResourceReleaseFailed;
             }
+            if (child_id == &controller->mouse_device && !input::release_pointer(*child_id)) {
+                return Status::ResourceReleaseFailed;
+            }
             if (device::remove_device(*child_id) != KStatus::Ok) {
                 return Status::ResourceReleaseFailed;
             }
@@ -449,6 +452,10 @@ Status remove_companion_device(Controller* controller) {
             (child->driver != controller->owner_driver ||
              device::release(child->id, controller->owner_driver) !=
                  KStatus::Ok)) {
+            return Status::ResourceReleaseFailed;
+        }
+        if ((companion.hid_kind == HidKind::Mouse || companion.hid_kind == HidKind::ReportPointer) &&
+            !input::release_pointer(companion.child_device)) {
             return Status::ResourceReleaseFailed;
         }
         if (device::remove_device(companion.child_device) != KStatus::Ok) {
@@ -2149,7 +2156,7 @@ int16_t clamp_pointer_delta(int32_t value) {
     return static_cast<int16_t>(value);
 }
 
-bool submit_pointer_report(const hid::PointerReport& report) {
+bool submit_pointer_report(const hid::PointerReport& report, device::DeviceId source) {
     if (report.absolute) {
         const input::AbsolutePointerSample sample{
             report.x,
@@ -2162,7 +2169,7 @@ bool submit_pointer_report(const hid::PointerReport& report) {
             report.buttons,
             report.changed_buttons,
         };
-        return input::submit_absolute_pointer(sample);
+        return input::submit_absolute_pointer(sample, source);
     }
     const mouse::Sample sample{
         clamp_pointer_delta(report.x),
@@ -2171,7 +2178,7 @@ bool submit_pointer_report(const hid::PointerReport& report) {
         report.buttons,
         report.changed_buttons,
     };
-    return input::submit_mouse(sample);
+    return input::submit_mouse(sample, source);
 }
 
 void record_report_pointer_input(
@@ -2194,7 +2201,7 @@ void record_report_pointer_input(
 
 bool flush_mouse_sample(Controller& controller) {
     if (!controller.pending_mouse_valid) return true;
-    if (!input::submit_mouse(controller.pending_mouse)) return false;
+    if (!input::submit_mouse(controller.pending_mouse, controller.mouse_device)) return false;
     record_mouse_input(controller, controller.pending_mouse);
     controller.pending_mouse_valid = false;
     return true;
@@ -2202,7 +2209,7 @@ bool flush_mouse_sample(Controller& controller) {
 
 bool flush_pointer_report(Controller& controller) {
     if (!controller.pending_pointer_valid) return true;
-    if (!submit_pointer_report(controller.pending_pointer)) return false;
+    if (!submit_pointer_report(controller.pending_pointer, controller.mouse_device)) return false;
     record_report_pointer_input(
         controller, controller.pending_pointer);
     controller.pending_pointer_valid = false;
@@ -2790,7 +2797,7 @@ void record_companion_mouse_input(
 
 bool flush_companion_mouse(CompanionHid& companion) {
     if (!companion.pending_mouse_valid) return true;
-    if (!input::submit_mouse(companion.pending_mouse)) return false;
+    if (!input::submit_mouse(companion.pending_mouse, companion.child_device)) return false;
     record_companion_mouse_input(
         companion, companion.pending_mouse);
     companion.pending_mouse_valid = false;
@@ -2811,7 +2818,7 @@ void record_companion_pointer_input(
 
 bool flush_companion_pointer(CompanionHid& companion) {
     if (!companion.pending_pointer_valid) return true;
-    if (!submit_pointer_report(companion.pending_pointer)) return false;
+    if (!submit_pointer_report(companion.pending_pointer, companion.child_device)) return false;
     record_companion_pointer_input(
         companion, companion.pending_pointer);
     companion.pending_pointer_valid = false;

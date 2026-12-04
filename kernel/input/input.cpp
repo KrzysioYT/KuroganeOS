@@ -18,6 +18,7 @@ int32_t g_pointer_y = 0;
 int32_t g_max_x = 0;
 int32_t g_max_y = 0;
 uint8_t g_buttons = 0U;
+uint8_t g_source_buttons[LEGACY_POINTER + 1U]{};
 bool g_initialized = false;
 drivers::keyboard::KeyEvent g_pending_key{};
 drivers::mouse::Sample g_pending_mouse{};
@@ -48,8 +49,17 @@ bool publish_pointer_batch(
     int16_t delta_x,
     int16_t delta_y,
     int8_t wheel,
-    uint8_t buttons_state,
-    uint8_t changed_buttons) {
+    uint8_t reported_buttons,
+    drivers::device::DeviceId source) {
+    if (source > LEGACY_POINTER) return false;
+    uint8_t buttons_state = g_buttons;
+    if (g_source_buttons[source] != reported_buttons) {
+        buttons_state = reported_buttons;
+        for (size_t i = 0; i <= LEGACY_POINTER; ++i) {
+            if (i != source) buttons_state |= g_source_buttons[i];
+        }
+    }
+    const uint8_t changed_buttons = g_buttons ^ buttons_state;
     Event events[5]{};
     size_t count = 0U;
     if (next_x != g_pointer_x || next_y != g_pointer_y) {
@@ -93,6 +103,7 @@ bool publish_pointer_batch(
     }
     g_pointer_x = next_x;
     g_pointer_y = next_y;
+    g_source_buttons[source] = reported_buttons;
     g_buttons = buttons_state;
     g_head = static_cast<uint16_t>(g_head + count);
     return true;
@@ -134,6 +145,7 @@ bool initialize(uint32_t screen_width, uint32_t screen_height) {
     g_pointer_x = g_max_x / 2;
     g_pointer_y = g_max_y / 2;
     g_buttons = 0U;
+    for (auto& buttons : g_source_buttons) buttons = 0U;
     g_key_pending = false;
     g_mouse_pending = false;
     g_initialized = true;
@@ -192,7 +204,7 @@ bool submit_key(const drivers::keyboard::KeyEvent& event) {
     });
 }
 
-bool submit_mouse(const drivers::mouse::Sample& sample) {
+bool submit_mouse(const drivers::mouse::Sample& sample, drivers::device::DeviceId source) {
     if (!g_initialized) return false;
     const int32_t next_x = clamp(
         static_cast<int64_t>(g_pointer_x) + sample.delta_x, g_max_x);
@@ -200,10 +212,10 @@ bool submit_mouse(const drivers::mouse::Sample& sample) {
         static_cast<int64_t>(g_pointer_y) + sample.delta_y, g_max_y);
     return publish_pointer_batch(
         next_x, next_y, sample.delta_x, sample.delta_y, sample.wheel,
-        sample.buttons, sample.changed_buttons);
+        sample.buttons, source);
 }
 
-bool submit_absolute_pointer(const AbsolutePointerSample& sample) {
+bool submit_absolute_pointer(const AbsolutePointerSample& sample, drivers::device::DeviceId source) {
     if (!g_initialized) return false;
     int32_t next_x = 0;
     int32_t next_y = 0;
@@ -233,7 +245,12 @@ bool submit_absolute_pointer(const AbsolutePointerSample& sample) {
         delta_y_wide > INT16_MAX ? INT16_MAX : delta_y_wide);
     return publish_pointer_batch(
         next_x, next_y, delta_x, delta_y, sample.wheel,
-        sample.buttons, sample.changed_buttons);
+        sample.buttons, source);
+}
+
+bool release_pointer(drivers::device::DeviceId source) {
+    if (source >= drivers::device::MAXIMUM_DEVICES) return false;
+    return g_source_buttons[source] == 0U || submit_mouse({}, source);
 }
 
 bool try_read(Event* out_event) {
