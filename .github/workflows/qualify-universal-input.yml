@@ -11,6 +11,7 @@ on:
       - 'kernel/drivers/mouse*'
       - 'scripts/smoke-uefi-iso-qemu.sh'
       - 'scripts/qualification/usb-hotplug-qmp.py'
+      - 'scripts/qualification/flux-lifecycle-qmp.py'
       - 'scripts/run-host-tests.sh'
       - 'tests/test_input.cpp'
       - 'tests/test_usb_hid_report.cpp'
@@ -25,6 +26,7 @@ on:
       - 'kernel/drivers/mouse*'
       - 'scripts/smoke-uefi-iso-qemu.sh'
       - 'scripts/qualification/usb-hotplug-qmp.py'
+      - 'scripts/qualification/flux-lifecycle-qmp.py'
       - 'scripts/run-host-tests.sh'
       - 'tests/test_input.cpp'
       - 'tests/test_usb_hid_report.cpp'
@@ -132,6 +134,19 @@ jobs:
             echo "Both keyboard sources must deliver a real key during failover" >&2
             exit 1
           fi
+
+      - name: Open Settings and Files using shortcuts split across two USB keyboards
+        shell: bash
+        run: |
+          set -euo pipefail
+          iso="dist/KuroganeOS-$(bash scripts/read-version.sh)-x86_64.iso"
+          evidence=build/tests/universal-input-keyboards/chords
+          bash scripts/smoke-uefi-iso-qemu.sh "$iso" --smp 4 --nic none \
+            --usb-keyboard-split-chords --log-dir "$evidence" --timeout 150 \
+            --require-marker-count '[TEST] usb_hid_keyboard_input: PASS' 2 \
+            --require-marker '[TEST] flux_settings_keyboard_ready: PASS' \
+            --require-marker '[TEST] flux_files_readdir: PASS'
+          test -s "$evidence/keyboard-chords.json"
 
       - name: Record source and tested release image identity
         run: |

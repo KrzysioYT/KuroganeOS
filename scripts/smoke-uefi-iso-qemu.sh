@@ -3,7 +3,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/qualification/network-smoke-state.sh"
 
 usage() {
-    echo "usage: ./scripts/smoke-uefi-iso-qemu.sh MEDIA [--disk] [--persistent-disk] [--flux-lifecycle] [--flux-settings-write] [--flux-dock-order] [--flux-geometry-verify X,Y,W,H] [--accel tcg|kvm] [--cpu-model MODEL] [--smp CPUS] [--timeout SECONDS] [--nic none|e1000|e1000e|pcnet|virtio] [--virtio-vectors 0..2048] [--log-dir DIR] [--audio none|ac97|hda|ac97-fallback] [--dual-display] [--nvme|--nvme-legacy-tag|--nvme-4k] [--virtio-block] [--no-ps2] [--usb-controller] [--usb-keyboard] [--usb-keyboard-failover MARKER first|second] [--usb-mouse] [--usb-tablet] [--usb-storage|--usb-storage-legacy-tag|--usb-storage-large] [--usb-root-hub] [--usb-hub-storage] [--usb-hub-two-storage] [--usb-hub-power] [--usb-hub-unsupported] [--usb-hotplug] [--usb-late-attach] [--require-network] [--require-tls] [--send-key-after-marker TEXT KEY] [--send-key-after-marker-count TEXT COUNT KEY ...] [--click-after-marker TEXT X Y ...] [--click-after-marker-count TEXT COUNT X Y ...] [--wheel-after-marker TEXT X Y up|down ...] [--screendump-after-marker TEXT OUTPUT.ppm] [--screendump-display-after-marker TEXT DEVICE OUTPUT.ppm] [--require-marker TEXT ...] [--require-marker-count TEXT COUNT ...]" >&2
+    echo "usage: ./scripts/smoke-uefi-iso-qemu.sh MEDIA [--disk] [--persistent-disk] [--flux-lifecycle] [--flux-settings-write] [--flux-dock-order] [--flux-geometry-verify X,Y,W,H] [--accel tcg|kvm] [--cpu-model MODEL] [--smp CPUS] [--timeout SECONDS] [--nic none|e1000|e1000e|pcnet|virtio] [--virtio-vectors 0..2048] [--log-dir DIR] [--audio none|ac97|hda|ac97-fallback] [--dual-display] [--nvme|--nvme-legacy-tag|--nvme-4k] [--virtio-block] [--no-ps2] [--usb-controller] [--usb-keyboard] [--usb-keyboard-failover MARKER first|second] [--usb-keyboard-split-chords] [--usb-mouse] [--usb-tablet] [--usb-storage|--usb-storage-legacy-tag|--usb-storage-large] [--usb-root-hub] [--usb-hub-storage] [--usb-hub-two-storage] [--usb-hub-power] [--usb-hub-unsupported] [--usb-hotplug] [--usb-late-attach] [--require-network] [--require-tls] [--send-key-after-marker TEXT KEY] [--send-key-after-marker-count TEXT COUNT KEY ...] [--click-after-marker TEXT X Y ...] [--click-after-marker-count TEXT COUNT X Y ...] [--wheel-after-marker TEXT X Y up|down ...] [--screendump-after-marker TEXT OUTPUT.ppm] [--screendump-display-after-marker TEXT DEVICE OUTPUT.ppm] [--require-marker TEXT ...] [--require-marker-count TEXT COUNT ...]" >&2
     exit 2
 }
 
@@ -18,11 +18,12 @@ nic_model="none"
 virtio_vectors=""
 log_dir=""
 audio_model="none"
-display_args=()
+dual_display=false
 nvme_fixture=""
 virtio_block=false
 no_ps2=false
 usb_keyboard=false
+split_keyboards=false
 remove_keyboard_marker=""
 remove_keyboard_port=""
 usb_mouse=false
@@ -87,7 +88,7 @@ while (($#)); do
         --virtio-vectors) [[ $# -ge 2 && -n "$2" ]] || usage; virtio_vectors="$2"; shift 2 ;;
         --log-dir) [[ $# -ge 2 && -n "$2" ]] || usage; log_dir="$2"; shift 2 ;;
         --audio) [[ $# -ge 2 ]] || usage; audio_model="$2"; shift 2 ;;
-        --dual-display) display_args=(-vga none -device VGA,id=screen1 -device secondary-vga,id=screen2); shift ;;
+        --dual-display) dual_display=true; shift ;;
         --nvme) nvme_fixture=scratch; shift ;;
         --nvme-legacy-tag) nvme_fixture=legacy-tag; shift ;;
         --nvme-4k) nvme_fixture=4k; shift ;;
@@ -95,6 +96,8 @@ while (($#)); do
         --no-ps2) no_ps2=true; shift ;;
         --usb-controller) usb_controller=true; shift ;;
         --usb-keyboard) usb_controller=true; usb_keyboard=true; shift ;;
+        --usb-keyboard-split-chords)
+            usb_controller=true; usb_keyboard=true; no_ps2=true; split_keyboards=true; dual_display=true; shift ;;
         --usb-keyboard-failover)
             [[ $# -ge 3 && -n "$2" && "$3" =~ ^(first|second)$ ]] || usage
             usb_controller=true; usb_keyboard=true; no_ps2=true
@@ -924,15 +927,25 @@ PY
     )
 fi
 
+display_args=()
+if $dual_display; then
+    display_args=(-vga none -device VGA,id=screen1 -device secondary-vga,id=screen2)
+fi
 usb_args=()
 usb_keyboard_port=""
+second_keyboard_port=",port=2"
 usb_mouse_port=""
-if [[ -n "$remove_keyboard_port" ]]; then
+if [[ -n "$remove_keyboard_port" ]] || $split_keyboards; then
     if $usb_root_hub || $usb_hotplug; then
-        echo "Keyboard failover needs both root keyboard ports and controls their removal." >&2
+        echo "The keyboard pair needs both root ports and its own input sequence." >&2
         exit 2
     fi
     usb_keyboard_port=",port=1"
+fi
+if $split_keyboards; then
+    [[ -z "$remove_keyboard_port" ]] || usage
+    usb_keyboard_port+=",display=screen1"
+    second_keyboard_port+=",display=screen2"
 fi
 if $usb_controller; then
     usb_args=(-device qemu-xhci,id=kurogane_xhci)
@@ -959,8 +972,8 @@ if $usb_keyboard; then
         -device "usb-kbd,bus=kurogane_xhci.0,id=kurogane_usb_keyboard$usb_keyboard_port"
     )
 fi
-if [[ -n "$remove_keyboard_port" ]]; then
-    usb_args+=(-device "usb-kbd,bus=kurogane_xhci.0,id=kurogane_usb_keyboard_second,port=2")
+if [[ -n "$remove_keyboard_port" ]] || $split_keyboards; then
+    usb_args+=(-device "usb-kbd,bus=kurogane_xhci.0,id=kurogane_usb_keyboard_second$second_keyboard_port")
 fi
 if $usb_mouse; then
     # The smoke helper selects this exact QEMU USB mouse before generating
@@ -1120,6 +1133,12 @@ deadline=$((SECONDS + timeout_seconds))
 while ((SECONDS < deadline)); do
     if [[ -f "$serial" ]]; then
         capture_pending_screenshots
+        if $split_keyboards && grep -Fq 'installer: select setup mode:' "$serial"; then
+            python3 "$(dirname "${BASH_SOURCE[0]}")/qualification/flux-lifecycle-qmp.py" \
+                --qmp "$qmp" --serial "$serial" --output "${log_dir:-$tmp}" \
+                --timeout "$((deadline - SECONDS))" --split-keyboards
+            split_keyboards=false
+        fi
         if [[ -n "$remove_keyboard_marker" ]] && grep -Fq "$remove_keyboard_marker" "$serial"; then
             usb_id=kurogane_usb_keyboard
             if [[ "$remove_keyboard_port" == second ]]; then usb_id=kurogane_usb_keyboard_second; fi

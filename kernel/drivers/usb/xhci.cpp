@@ -197,6 +197,7 @@ struct Controller {
     uint64_t mass_storage_block_count;
     storage::block::Device mass_storage_block;
     bool mass_storage_block_ready;
+    SharedKeyboardState keyboard_state;
     KeyboardDecoder keyboard_decoder;
     MouseDecoder mouse_decoder;
     hid::PointerDecoder pointer_decoder;
@@ -2121,7 +2122,8 @@ void record_keyboard_input(Controller& controller, const keyboard::KeyEvent& eve
 bool flush_keyboard_events(Controller& controller) {
     while (controller.pending_key_index < controller.pending_key_count) {
         const auto& event = controller.pending_keys[controller.pending_key_index];
-        if (!input::submit_key(event)) return false;
+        if (!publish_boot_keyboard_event(controller.keyboard_state, KeyboardSource::Primary,
+                                         event, input::submit_key)) return false;
         record_keyboard_input(controller, event);
         ++controller.pending_key_index;
     }
@@ -2759,12 +2761,14 @@ void record_companion_keyboard_input(
     }
 }
 
-bool flush_companion_keyboard(CompanionHid& companion) {
+bool flush_companion_keyboard(Controller& controller) {
+    auto& companion = controller.companion;
     while (companion.pending_key_index <
            companion.pending_key_count) {
         const auto& event =
             companion.pending_keys[companion.pending_key_index];
-        if (!input::submit_key(event)) return false;
+        if (!publish_boot_keyboard_event(controller.keyboard_state, KeyboardSource::Companion,
+                                         event, input::submit_key)) return false;
         record_companion_keyboard_input(companion, event);
         ++companion.pending_key_index;
     }
@@ -2814,9 +2818,10 @@ bool flush_companion_pointer(CompanionHid& companion) {
     return true;
 }
 
-bool flush_companion_input(CompanionHid& companion) {
+bool flush_companion_input(Controller& controller) {
+    auto& companion = controller.companion;
     if (companion.hid_kind == HidKind::Keyboard) {
-        return flush_companion_keyboard(companion);
+        return flush_companion_keyboard(controller);
     }
     if (companion.hid_kind == HidKind::Mouse) {
         return flush_companion_mouse(companion);
@@ -2855,7 +2860,7 @@ void handle_companion_keyboard_report(
             ++companion.reports;
         }
     }
-    if (flush_companion_keyboard(companion)) {
+    if (flush_companion_keyboard(controller)) {
         static_cast<void>(queue_companion_report(controller));
     }
 }
@@ -3404,7 +3409,7 @@ bool progress_companion_lifecycle(Controller& controller) {
 
     if (companion.hid_lifecycle ==
         HidLifecycle::DrainInput) {
-        if (!flush_companion_input(companion)) return false;
+        if (!flush_companion_input(controller)) return false;
         if (companion.hid_kind == HidKind::Keyboard) {
             const uint8_t released[8]{};
             static_cast<void>(decode_boot_keyboard_report(
@@ -3441,7 +3446,7 @@ bool progress_companion_lifecycle(Controller& controller) {
 
     if (companion.hid_lifecycle ==
         HidLifecycle::ReleaseInput) {
-        if (!flush_companion_input(companion)) return false;
+        if (!flush_companion_input(controller)) return false;
         if (!retire_companion_slot(controller)) return false;
         log::write(log::Level::Info, "USB", "companion HID disconnected; slot retired");
         return false;
@@ -3800,7 +3805,7 @@ size_t poll(size_t budget) {
          companion.pending_pointer_valid);
     if (companion.hid_lifecycle == HidLifecycle::Active &&
         companion_pending) {
-        if (!flush_companion_input(companion)) return 0U;
+        if (!flush_companion_input(g_controller)) return 0U;
         static_cast<void>(queue_companion_report(g_controller));
     }
 

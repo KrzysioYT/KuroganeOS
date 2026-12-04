@@ -241,6 +241,44 @@ void reset_keyboard_decoder(KeyboardDecoder* decoder) {
     if (decoder != nullptr) *decoder = {};
 }
 
+bool publish_boot_keyboard_event(
+    SharedKeyboardState& state, KeyboardSource source, const keyboard::KeyEvent& event,
+    bool (*submit)(const keyboard::KeyEvent&)) {
+    const uint8_t usage = event.scancode;
+    constexpr uint16_t caps_key = 1U << 8U;
+    uint16_t key_mask = 0U;
+    if (usage >= 0xE0U && usage <= 0xE7U) {
+        key_mask = static_cast<uint16_t>(1U << (usage - 0xE0U));
+    } else if (usage == 0x39U) {
+        key_mask = caps_key;
+    }
+
+    uint16_t& held = source == KeyboardSource::Primary
+        ? state.primary_held : state.companion_held;
+    const uint16_t peer = source == KeyboardSource::Primary
+        ? state.companion_held : state.primary_held;
+    const uint16_t next = event.pressed ? held | key_mask : held & ~key_mask;
+    const bool toggle_caps = key_mask == caps_key && event.pressed &&
+        ((held | peer) & caps_key) == 0U;
+    const bool caps = state.caps_lock != toggle_caps;
+
+    // The logical modifier is pressed by the first owner and released by the last.
+    if ((peer & key_mask) == 0U) {
+        keyboard::KeyEvent logical = event;
+        logical.shift = event.shift || (peer & 0x22U) != 0U;
+        logical.control = event.control || (peer & 0x11U) != 0U;
+        logical.alt = event.alt || (peer & 0x44U) != 0U;
+        logical.caps_lock = caps;
+        if (event.pressed) {
+            logical.character = usage_character(usage, logical.shift, caps);
+        }
+        if (!submit(logical)) return false;
+    }
+    held = next;
+    state.caps_lock = caps;
+    return true;
+}
+
 namespace {
 
 bool decode_valid_keyboard_report(

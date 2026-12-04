@@ -27,6 +27,18 @@ struct KeyboardDecoder {
     bool caps_lock;
 };
 
+enum class KeyboardSource : uint8_t { Primary, Companion };
+
+struct SharedKeyboardState {
+    uint16_t primary_held;
+    uint16_t companion_held;
+    bool caps_lock;
+};
+
+// Commit modifier and Caps Lock state once the input queue accepts the event.
+bool publish_boot_keyboard_event(SharedKeyboardState& state, KeyboardSource source,
+    const keyboard::KeyEvent& event, bool (*submit)(const keyboard::KeyEvent&));
+
 constexpr size_t MAXIMUM_KEYBOARD_EVENTS_PER_REPORT = 20U;
 
 void reset_keyboard_decoder(KeyboardDecoder* decoder);

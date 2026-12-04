@@ -102,6 +102,36 @@ class Harness:
         self.execute('send-key', {'keys': [{'type': 'qcode', 'data': key} for key in keys], 'hold-time': 100})
         time.sleep(.2)
 
+    def run_split_keyboards(self):
+        def keys(display, down, *names):
+            events = [{'type': 'key', 'data': {
+                'down': down, 'key': {'type': 'qcode', 'data': name}}} for name in names]
+            self.execute('input-send-event', {'device': display, 'head': 0, 'events': events})
+            time.sleep(.2)
+
+        def tap(display, name):
+            keys(display, True, name)
+            keys(display, False, name)
+
+        self.wait_marker('installer: select setup mode:')
+        tap('screen1', 'ret')
+        self.wait_marker('[TEST] live_login_profile: PASS')
+        tap('screen2', 'ret')
+        self.wait_marker('[SESSION] flux_home_first_frame: PASS')
+        for modifiers, trigger, function, app, marker in (
+                ('screen1', 'screen2', 'f7', 6, '[TEST] flux_settings_keyboard_ready: PASS'),
+                ('screen2', 'screen1', 'f3', 2, '[TEST] flux_files_readdir: PASS')):
+            start = self.mark()
+            previous = self.serial.read_text(errors='replace').count(marker)
+            keys(modifiers, True, 'ctrl', 'alt')
+            try:
+                tap(trigger, function)
+                self.wait(start, 'present', app=app)
+                self.wait_marker(marker, previous)
+            finally:
+                keys(modifiers, False, 'alt', 'ctrl')
+        (self.output / 'keyboard-chords.json').write_text(json.dumps(self.results, indent=2) + '\n')
+
     def pointer(self, info, x, y):
         # The guest floors tablet samples. Round the encoded value upwards
         # so a test that targets a one-pixel edge hits that exact pixel.
@@ -705,6 +735,8 @@ def main():
     for field in ('qmp', 'serial', 'output'):
         parser.add_argument('--' + field, required=True)
     parser.add_argument('--timeout', type=float, default=180)
+    parser.add_argument('--split-keyboards', action='store_true',
+                        help='route shortcuts across two display-bound USB keyboards')
     parser.add_argument('--settings-write', action='store_true',
                         help='also activate and save themes; requires writable root')
     parser.add_argument('--settings-session', action='store_true',
@@ -733,7 +765,10 @@ def main():
             parser.error('invalid window geometry for reboot verification')
     harness = Harness(args)
     try:
-        harness.run()
+        if args.split_keyboards:
+            harness.run_split_keyboards()
+        else:
+            harness.run()
     finally:
         harness.stream.close()
         harness.connection.close()

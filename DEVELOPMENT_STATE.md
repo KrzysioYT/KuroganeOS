@@ -1,13 +1,14 @@
 # KuroganeOS — stan rozwoju
 
-## Gałąź robocza i kwalifikacja z 3 grudnia 2026
+## Gałąź robocza i kwalifikacja z 4 grudnia 2026
 
 PR #61 (`agent/road-to-9-closeout-20261130`) integruje poprawki z #60
 na bazie Flux z #58. System zgłasza `7.0.0-dev`.
 
 | Sprawdzony commit | Zakres i wynik |
 | --- | --- |
-| #61 `d590c074cac986ba993dadaab1501d3067bf75d1` | [Przenośność 5.1–5.5, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47217916805) i [Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47217916784). Pobrane [ISO](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47217916784/artifacts/15781740145) ma SHA-256 `f19d5792ec8f4c1499ccfa7a28749ddcf6117af892af55dd8db32810958c04bd`. Po odłączeniu dowolnej z dwóch klawiatur USB można wejść do Home drugą klawiaturą przy wyłączonym i8042. [Testy Iron Shield](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47217916749). |
+| #61 `8812c4dfd5f2bce0143a5d39f398ddff9c45621c` | [Przenośność, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47297818691), [Iron Shield, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47297818656), [Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47297818716). [ISO z Actions](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47297818716/artifacts/15823209479), SHA-256 `4e5c135d7ddb0c4ec43daa090da486697771d3e8c6d61ec360273d81f1966dd3`. Lokalny QEMU na pobranym ISO potwierdził start z dwoma wyjściami GOP oraz wejście do Home po odłączeniu pierwszej klawiatury. |
+| #61 `d590c074cac986ba993dadaab1501d3067bf75d1` | [Przenośność 5.1–5.5, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47217916805) i [Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47217916784). Pobrane [ISO](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47217916784/artifacts/15781740145) ma SHA-256 `f19d5792ec8f4c1499ccfa7a28749ddcf6117af892af55dd8db32810958c04bd`. Po odłączeniu dowolnej z dwóch klawiatur USB można wejść do Home drugą klawiaturą przy wyłączonym i8042. [Iron Shield, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47217916749). |
 | #61 `851a1dd77e1840aeb3619ce29cccbe8f6bc7fa4b` | [Przenośność 5.1–5.5, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47162684920), [Iron Shield, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47162685687), [Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47162684883). Z instalacyjnego ISO F8 i X prowadzą do powłoki z działającym Enterem przez PS/2 na czterech vCPU. Normalny start potwierdził uruchomienie procesu Ring-3 na AP. [ISO](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47162684883/artifacts/15755405856), SHA-256 `7dc6cbf8f687ea76f13292507e3dcb1d099dcd9228827b22a1da9e0f0d017987`. |
 | #61 `9ce24107571f4bd963f98a354652263acdf54942` | [Przenośność 5.1–5.5, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47025386203), [sterowniki, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47025386129) i [Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47025386120). Na pobranym ISO logowanie i kliknięcie przypiętego Centrum sterowania otworzyły rzeczywiste okno w QEMU/UEFI 1280×800. Test dysku USB wykonał trzy odczyty i dwa zapisy ośmiu sektorów od LBA 4294967304. Porównanie całego dysku po odtworzeniu danych przeszło. |
 | #60 `1d188d110b111e0dc380be2a2de5fde95e207645` | [Sterowniki, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/46933463613). QEMU obejmuje cztery karty sieciowe oraz profil bez karty. |
@@ -31,8 +32,7 @@ W QEMU z wyłączonym i8042 dwie klawiatury na portach 1 i 2 tego samego
 kontrolera xHCI zostały wykryte przed wejściem do Try. W dwóch osobnych
 startach odłączenie pierwszej, a potem drugiej na ekranie Login pozwoliło
 zalogować się pozostałą klawiaturą. Test potwierdza ciągłość wejścia
-w tym scenariuszu. Współdzielenie przytrzymanych modyfikatorów między
-klawiaturami wymaga odrębnego sprawdzenia.
+w tym scenariuszu.
 
 To samo pobrane ISO zatrzymało się na `ERROR: unsupported framebuffer`
 przed wejściem do jądra w QEMU z VGA i secondary-vga. Loader sprawdza teraz
@@ -43,11 +43,18 @@ Na aktywnym zmieniło się 97,7% składowych RGB między instalatorem i Home.
 Test hosta sprawdził wybór konsoli, pominięcie wadliwych trybów, dostęp
 do pojedynczego GOP i zwolnienie listy uchwytów. Przeszedł również z UBSan.
 
-Następna praca 5.2 dotyczy skrótów z dwóch klawiatur. W tym profilu
-`Ctrl+Alt+F7` na jednej klawiaturze otwiera Ustawienia, lecz trzymanie
-modyfikatorów na pierwszej i naciśnięcie F7 na drugiej gubi skrót.
-Profil z dwiema kartami pozwala skierować każdy klawisz do wybranego
-urządzenia USB i sprawdzić, które okno rzeczywiście otworzył pulpit.
+W etapie 5.2 odtworzono zgubiony skrót przy trzymaniu Ctrl+Alt na jednej
+klawiaturze USB i naciśnięciu F7 na drugiej. Po poprawce dwa niezależnie
+adresowane urządzenia w QEMU/UEFI bez i8042 otworzyły Ustawienia i Files
+przy przeciwnych kierunkach skrótu. Potwierdzono identyfikatory aplikacji
+i nowe okna. Przeszły testy hosta i UBSan dla raportów USB. SHA-256
+lokalnego ISO do tej próby wynosi
+`8a0e15d881f52de585a4c4539daeffb00a1eeb0263fb584b252d833f892ed489`.
+
+Następny otwarty przypadek 5.2 obejmuje dwa tablety USB. Przytrzymanie
+lewego przycisku na pierwszym i przesunięcie wskaźnika drugim pozostawia
+okno Terminala w miejscu. W próbie kontrolnej jednym tabletem to samo
+okno przesunęło się o 70 × 55 pikseli.
 
 ## Kontekst integracji Flux z 10 listopada 2026
 
