@@ -12,6 +12,7 @@ on:
       - 'kernel/main.cpp'
       - 'scripts/smoke-uefi-iso-qemu.sh'
       - 'scripts/run-host-tests.sh'
+      - 'scripts/qualification/installer-qemu.py'
       - 'tests/test_storage_registry.cpp'
   push:
     branches:
@@ -24,6 +25,7 @@ on:
       - 'kernel/main.cpp'
       - 'scripts/smoke-uefi-iso-qemu.sh'
       - 'scripts/run-host-tests.sh'
+      - 'scripts/qualification/installer-qemu.py'
       - 'tests/test_storage_registry.cpp'
   workflow_dispatch:
   workflow_call:
@@ -87,6 +89,16 @@ jobs:
             --require-marker '[TEST] red_flux_login_surface: PASS'
           ! grep -Eq 'PANIC_BEGIN|FATAL ERROR|nvme_.*: FAIL|xhci_mass_storage_.*: FAIL|unified_storage_.*: FAIL' \
             build/tests/universal-storage/serial.log
+
+      - name: Replace a USB target during erase confirmation
+        run: |
+          set -euo pipefail
+          iso="dist/KuroganeOS-$(bash scripts/read-version.sh)-x86_64.iso"
+          evidence=build/tests/universal-storage/removable-targets
+          python3 scripts/qualification/installer-qemu.py --iso "$iso" \
+            --removable-targets --output "$evidence" --timeout 150
+          git rev-parse HEAD > "$evidence/source-sha.txt"
+          sha256sum "$iso" > "$evidence/iso-sha256.txt"
 
       - name: Record source and tested release image identity
         run: |

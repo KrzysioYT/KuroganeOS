@@ -488,6 +488,7 @@ python3 tests/test_usb_hotplug_qmp.py
 # retained ownership on failure, exact-once retry and child-slot rollback.
 "$HOST_CXX" "${HOST_ARCH_FLAGS[@]}" -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror \
   -ffunction-sections -fdata-sections tests/test_xhci_cleanup.cpp \
+  kernel/input/input.cpp \
   kernel/drivers/core/device_manager.cpp \
   kernel/storage/device_registry.cpp \
   "${HOST_LINK_FLAGS[@]}" -o "$OUT_DIR/test_xhci_cleanup"

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Install ISO onto a newly created file, then boot that disk twice without ISO."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
-import socket
+import select
 import subprocess
 import tempfile
 import time
@@ -221,13 +222,14 @@ def verify_damaged_settings(disk, output, env, timeout, password_profile):
           flush=True)
 
 
-def wait_marker(serial, marker, process, deadline):
+def wait_marker(serial, marker, process, deadline, offset=0):
     while time.monotonic() < deadline:
         text = serial.read_text(errors='replace') if serial.exists() else ''
         if re.search(r'PANIC_BEGIN|FATAL ERROR|\[TEST\] installer_complete: FAIL', text):
             raise RuntimeError('installer failed; inspect install-serial.log')
-        if marker in text:
-            return
+        position = text.find(marker, offset)
+        if position >= 0:
+            return position + len(marker)
         if process.poll() is not None:
             raise RuntimeError('QEMU exited before ' + marker)
         time.sleep(.1)
@@ -242,80 +244,76 @@ def verify_read_only_target_recovery(iso, output, code, variables, timeout):
     vars_copy = output / 'readonly-vars.fd'
     shutil.copyfile(variables, vars_copy)
     serial = output / 'readonly-serial.log'
-    with tempfile.TemporaryDirectory(prefix='ku-readonly-') as sockets:
-        qmp_path = Path(sockets) / 'qmp.sock'
-        command = ['qemu-system-x86_64', '-machine', 'q35,accel=tcg,i8042=off',
-            '-cpu', 'max', '-smp', '4', '-m', '1024',
-            '-drive', f'if=pflash,format=raw,unit=0,readonly=on,file={code}',
-            '-drive', f'if=pflash,format=raw,unit=1,file={vars_copy}',
-            '-drive', f'if=none,id=target,format=raw,file={disk},readonly=on',
-            '-device', 'virtio-blk-pci,drive=target',
-            '-drive', f'if=none,id=cd,media=cdrom,readonly=on,file={iso}',
-            '-device', 'ide-cd,drive=cd,bus=ide.1,bootindex=1',
-            '-device', 'qemu-xhci,id=xhci', '-device', 'usb-kbd,bus=xhci.0',
-            '-device', 'usb-tablet,bus=xhci.0', '-net', 'none', '-display', 'none',
-            '-serial', f'file:{serial}', '-qmp', f'unix:{qmp_path},server=on,wait=off',
-            '-no-reboot', '-no-shutdown']
-        with (output / 'readonly-qemu.log').open('wb') as log:
-            process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
-            qmp = None
-            try:
-                deadline = time.monotonic() + timeout
-                wait_marker(serial, 'installer: select setup mode:', process, deadline)
-                qmp = QMP(qmp_path)
-                qmp.key('down')
-                qmp.key('ret')
-                while time.monotonic() < deadline:
-                    text = serial.read_text(errors='replace') if serial.exists() else ''
-                    if 'installer: select language:' in text:
-                        raise RuntimeError(
-                            'read-only target entered destructive installation setup')
-                    if '[TEST] installer_target_disk_unavailable: PASS' in text:
-                        break
-                    if process.poll() is not None:
-                        raise RuntimeError(
-                            'QEMU exited before read-only target recovery')
-                    time.sleep(.1)
-                else:
-                    raise TimeoutError('waiting for read-only target fallback')
-                if '[TEST] live_package_root: PASS' not in text:
-                    raise RuntimeError('read-only target did not enter the live session')
-                qmp.key('ret')
-                wait_marker(serial, '[TEST] live_login_profile: PASS', process, deadline)
-                qmp.key('ret')
-                wait_marker(serial, DESKTOP, process, deadline)
-                if digest(disk) != original_hash:
-                    raise RuntimeError('read-only target changed during recovery')
-                print('[installer-qemu] read-only target -> live recovery and Home: PASS',
-                      flush=True)
-            finally:
-                if qmp:
-                    qmp.close()
-                process.terminate()
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+    command = ['qemu-system-x86_64', '-machine', 'q35,accel=tcg,i8042=off',
+        '-cpu', 'max', '-smp', '4', '-m', '1024',
+        '-drive', f'if=pflash,format=raw,unit=0,readonly=on,file={code}',
+        '-drive', f'if=pflash,format=raw,unit=1,file={vars_copy}',
+        '-drive', f'if=none,id=target,format=raw,file={disk},readonly=on',
+        '-device', 'virtio-blk-pci,drive=target',
+        '-drive', f'if=none,id=cd,media=cdrom,readonly=on,file={iso}',
+        '-device', 'ide-cd,drive=cd,bus=ide.1,bootindex=1',
+        '-device', 'qemu-xhci,id=xhci', '-device', 'usb-kbd,bus=xhci.0',
+        '-device', 'usb-tablet,bus=xhci.0', '-net', 'none', '-display', 'none',
+        '-serial', f'file:{serial}', '-monitor', 'none',
+        '-no-reboot', '-no-shutdown']
+    with monitored_vm(command, output / 'readonly-qemu.log') as (process, qmp):
+        deadline = time.monotonic() + timeout
+        wait_marker(serial, 'installer: select setup mode:', process, deadline)
+        qmp.key('down')
+        qmp.key('ret')
+        while time.monotonic() < deadline:
+            text = serial.read_text(errors='replace') if serial.exists() else ''
+            if 'installer: select language:' in text:
+                raise RuntimeError(
+                    'read-only target entered destructive installation setup')
+            if '[TEST] installer_target_disk_unavailable: PASS' in text:
+                break
+            if process.poll() is not None:
+                raise RuntimeError(
+                    'QEMU exited before read-only target recovery')
+            time.sleep(.1)
+        else:
+            raise TimeoutError('waiting for read-only target fallback')
+        if '[TEST] live_package_root: PASS' not in text:
+            raise RuntimeError('read-only target did not enter the live session')
+        qmp.key('ret')
+        wait_marker(serial, '[TEST] live_login_profile: PASS', process, deadline)
+        qmp.key('ret')
+        wait_marker(serial, DESKTOP, process, deadline)
+        if digest(disk) != original_hash:
+            raise RuntimeError('read-only target changed during recovery')
+        print('[installer-qemu] read-only target -> live recovery and Home: PASS',
+              flush=True)
 
 
 class QMP:
-    def __init__(self, path):
-        self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.socket.settimeout(3)
-        self.socket.connect(str(path))
-        self.stream = self.socket.makefile('rwb', buffering=0)
-        if 'QMP' not in json.loads(self.stream.readline()):
+    def __init__(self, process):
+        self.input = process.stdin
+        self.output = process.stdout
+        self.pending = bytearray()
+        if 'QMP' not in self.read(time.monotonic() + 10):
             raise RuntimeError('missing QMP greeting')
         self.command('qmp_capabilities')
 
-    def command(self, name, arguments=None):
-        self.stream.write((json.dumps({'execute': name, 'arguments': arguments or {}}) + '\n').encode())
-        while True:
-            line = self.stream.readline()
-            if not line:
+    def read(self, deadline):
+        while b'\n' not in self.pending:
+            readable, _, _ = select.select([self.output], [], [], max(0, deadline - time.monotonic()))
+            if not readable:
+                raise TimeoutError('waiting for QMP reply')
+            chunk = os.read(self.output.fileno(), 65536)
+            if not chunk:
                 raise RuntimeError('QMP disconnected')
-            response = json.loads(line)
+            self.pending.extend(chunk)
+        line, _, self.pending = self.pending.partition(b'\n')
+        return json.loads(line)
+
+    def command(self, name, arguments=None):
+        request = {'execute': name, 'arguments': arguments or {}}
+        self.input.write((json.dumps(request) + '\n').encode())
+        self.input.flush()
+        deadline = time.monotonic() + 10
+        while True:
+            response = self.read(deadline)
             if 'error' in response:
                 raise RuntimeError(response['error'])
             if 'return' in response:
@@ -325,9 +323,117 @@ class QMP:
         self.command('send-key', {'keys': [{'type': 'qcode', 'data': key}], 'hold-time': 100})
         time.sleep(.2)
 
-    def close(self):
-        self.stream.close()
-        self.socket.close()
+
+@contextmanager
+def monitored_vm(command, log):
+    with log.open('wb') as errors, subprocess.Popen(
+            [*command, '-qmp', 'stdio'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=errors) as process:
+        try:
+            yield process, QMP(process)
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+def verify_removable_target(iso, output, code, variables, timeout, with_spare):
+    scenario = 'replacement' if with_spare else 'last-disk'
+    serial = output / f'{scenario}-serial.log'
+    with tempfile.TemporaryDirectory(prefix='ku-detach-') as scratch:
+        directory = Path(scratch)
+        vars_copy = directory / 'vars.fd'
+        shutil.copyfile(variables, vars_copy)
+        command = ['qemu-system-x86_64', '-machine', 'q35,accel=tcg', '-cpu', 'max',
+                   '-smp', '4', '-m', '1024', '-display', 'none', '-monitor', 'none',
+                   '-net', 'none', '-no-shutdown', '-no-reboot', '-serial', f'file:{serial}',
+                   '-drive', f'if=pflash,format=raw,unit=0,readonly=on,file={code}',
+                   '-drive', f'if=pflash,format=raw,unit=1,file={vars_copy}',
+                   '-drive', f'if=none,id=cd,media=cdrom,readonly=on,file={iso}',
+                   '-device', 'ide-cd,drive=cd,bus=ide.1,bootindex=1',
+                   '-device', 'qemu-xhci,id=usb']
+        disks = {}
+        for name in (('original', 'replacement', 'spare') if with_spare else ('original',)):
+            disk = directory / f'{name}.img'
+            with disk.open('xb') as stream:
+                stream.truncate(64 * 1024 * 1024)
+                stream.seek(24 * 1024)
+                stream.write(name.encode('ascii'))
+            disks[name] = disk
+            command.extend(['-drive', f'if=none,id={name},format=raw,file={disk}'])
+        hashes = {name: digest(disk) for name, disk in disks.items()}
+        command.extend(['-device', 'usb-storage,id=selected,port=1,bus=usb.0,'
+                                   'drive=original,serial=KURO-TEST'])
+        if with_spare:
+            command.extend(['-device', 'ide-hd,drive=spare,bus=ide.0'])
+        with monitored_vm(command, output / f'{scenario}-qemu.log') as (process, qmp):
+            deadline = time.monotonic() + timeout
+            cursor = 0
+
+            def expect(marker):
+                nonlocal cursor
+                cursor = wait_marker(serial, marker, process, deadline, cursor)
+
+            def select_usb():
+                expect('installer: displayed target backend ')
+                start = cursor
+                expect('\n')
+                backend = serial.read_text(errors='replace')[start:cursor].strip()
+                if backend == 'AHCI':
+                    qmp.key('down')
+                    expect('installer: displayed target backend USB')
+                elif backend != 'USB':
+                    raise RuntimeError(f'unexpected disk in selection: {backend!r}')
+                qmp.key('ret')
+                expect('installer: type INSTALL to confirm:')
+
+            expect('installer: select setup mode:')
+            qmp.key('down')
+            qmp.key('ret')
+            for marker in ('select language:', 'enter username:', 'select password mode:'):
+                expect('installer: ' + marker)
+                qmp.key('ret')
+            select_usb()
+            for key in 'install':
+                qmp.key(key)
+                expect('installer: type INSTALL to confirm:')
+            qmp.command('device_del', {'id': 'selected'})
+            expect('installer: selected disk changed; discarded confirmation')
+            if with_spare:
+                expect('installer: displayed target backend AHCI')
+                qmp.command('device_add', {'driver': 'usb-storage', 'id': 'new_target',
+                            'port': '1', 'bus': 'usb.0', 'drive': 'replacement',
+                            'serial': 'KURO-TEST'})
+                expect('[TEST] xhci_mass_storage_read10: PASS')
+                qmp.key('down')
+                expect('installer: displayed target backend USB')
+                qmp.key('ret')
+                expect('installer: type INSTALL to confirm:')
+                # A bare Enter on the replacement must not reuse the previous INSTALL.
+                qmp.key('ret')
+                expect('installer: type INSTALL to confirm:')
+                qmp.key('esc')
+                expect('[TEST] installer_cancel_safe: PASS')
+            else:
+                expect('[TEST] installer_target_disk_unavailable: PASS')
+                qmp.key('ret')
+                expect('[TEST] live_login_profile: PASS')
+                qmp.key('ret')
+                expect(DESKTOP)
+        text = serial.read_text(errors='replace')
+        if any(marker in text for marker in ('[TEST] installer_confirmation: PASS',
+                   'installer stage 1/9:', 'PANIC_BEGIN', 'FATAL ERROR')):
+            raise RuntimeError(f'{scenario}: unintended partitioning or guest fatal error')
+        after = {name: digest(disk) for name, disk in disks.items()}
+        if after != hashes:
+            raise RuntimeError(f'{scenario}: disk contents changed before confirmation')
+        (output / f'{scenario}-hashes.json').write_text(
+            json.dumps({'before': hashes, 'after': after}, indent=2) + '\n')
+        print(f'[installer-qemu] {scenario}: selection invalidated, disks preserved: PASS',
+              flush=True)
 
 
 def main():
@@ -341,6 +447,8 @@ def main():
                         help='reorder Dock through a real Home key event and verify disk/reboot')
     parser.add_argument('--password-profile', action='store_true',
                         help='qualify wrong/correct passwords and a damaged profile on disposable disks')
+    parser.add_argument('--removable-targets', action='store_true',
+                        help='qualify USB removal and replacement during erase confirmation')
     args = parser.parse_args()
     if not 60 <= args.timeout <= 240:
         parser.error('timeout must be 60..240 seconds per phase')
@@ -353,6 +461,10 @@ def main():
     output = args.output.absolute()
     output.mkdir(parents=True, exist_ok=False)
     output = output.resolve()
+    if args.removable_targets:
+        for with_spare in (False, True):
+            verify_removable_target(iso, output, code, variables, args.timeout, with_spare)
+        return
     disk = output / 'installed.img'
     # Never accept an existing target or physical disk. This is the only writable
     # drive exposed to the installer, and the directory itself was just created.
@@ -364,68 +476,52 @@ def main():
     verify_read_only_target_recovery(
         iso, output, code, variables, args.timeout)
     serial = output / 'install-serial.log'
-    # macOS UNIX socket paths have a short limit; use a separate disposable dir.
-    with tempfile.TemporaryDirectory(prefix='ku-install-') as sockets:
-        qmp_path = Path(sockets) / 'qmp.sock'
-        command = ['qemu-system-x86_64', '-machine', 'q35,accel=tcg,i8042=off',
-            '-cpu', 'max', '-smp', '4', '-m', '1024',
-            '-drive', f'if=pflash,format=raw,unit=0,readonly=on,file={code}',
-            '-drive', f'if=pflash,format=raw,unit=1,file={vars_copy}',
-            '-drive', f'if=none,id=target,format=raw,file={disk}',
-            '-device', 'ide-hd,drive=target,bus=ide.0',
-            '-drive', f'if=none,id=cd,media=cdrom,readonly=on,file={iso}',
-            '-device', 'ide-cd,drive=cd,bus=ide.1,bootindex=1',
-            '-device', 'qemu-xhci,id=xhci', '-device', 'usb-kbd,bus=xhci.0',
-            '-device', 'usb-tablet,bus=xhci.0', '-net', 'none', '-display', 'none',
-            '-serial', f'file:{serial}', '-qmp', f'unix:{qmp_path},server=on,wait=off',
-            '-no-reboot', '-no-shutdown']
-        with (output / 'install-qemu.log').open('wb') as log:
-            process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
-            qmp = None
-            try:
-                deadline = time.monotonic() + args.timeout
-                wait_marker(serial, 'installer: select setup mode:', process, deadline)
-                qmp = QMP(qmp_path)
-                qmp.key('down')
-                qmp.key('ret')
-                for marker in ('installer: select language:', 'installer: enter username:'):
-                    wait_marker(serial, marker, process, deadline)
-                    qmp.key('ret')
-                wait_marker(serial, 'installer: select password mode:', process, deadline)
-                if args.password_profile:
-                    qmp.key('down')
-                qmp.key('ret')
-                if args.password_profile:
-                    wait_marker(serial, 'installer: enter password:', process, deadline)
-                    for key in FIXTURE_PASSWORD:
-                        qmp.key(key)
-                    qmp.key('ret')
-                wait_marker(serial, 'installer: select target disk index:', process, deadline)
-                qmp.key('ret')
-                wait_marker(serial, 'installer: type INSTALL to confirm:', process, deadline)
-                # Exercise cancellation before granting the destructive confirmation.
-                qmp.key('esc')
-                wait_marker(serial, '[TEST] installer_cancel_safe: PASS', process, deadline)
-                if digest(disk) != blank_hash:
-                    raise RuntimeError('installer wrote target before INSTALL confirmation')
-                print('[installer-qemu] cancellation preserved blank disk: PASS', flush=True)
-                qmp.key('ret')  # Select the same sole disposable disk again.
-                time.sleep(.3)
-                for key in 'install':
-                    qmp.key(key)
-                qmp.key('ret')
-                wait_marker(serial, '[TEST] installer_complete: PASS', process, deadline)
-                qmp.command('screendump', {'filename': str(output / 'installed.ppm')})
-                print('[installer-qemu] installation: PASS', flush=True)
-            finally:
-                if qmp:
-                    qmp.close()
-                process.terminate()
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+    command = ['qemu-system-x86_64', '-machine', 'q35,accel=tcg,i8042=off',
+        '-cpu', 'max', '-smp', '4', '-m', '1024',
+        '-drive', f'if=pflash,format=raw,unit=0,readonly=on,file={code}',
+        '-drive', f'if=pflash,format=raw,unit=1,file={vars_copy}',
+        '-drive', f'if=none,id=target,format=raw,file={disk}',
+        '-device', 'ide-hd,drive=target,bus=ide.0',
+        '-drive', f'if=none,id=cd,media=cdrom,readonly=on,file={iso}',
+        '-device', 'ide-cd,drive=cd,bus=ide.1,bootindex=1',
+        '-device', 'qemu-xhci,id=xhci', '-device', 'usb-kbd,bus=xhci.0',
+        '-device', 'usb-tablet,bus=xhci.0', '-net', 'none', '-display', 'none',
+        '-serial', f'file:{serial}', '-monitor', 'none',
+        '-no-reboot', '-no-shutdown']
+    with monitored_vm(command, output / 'install-qemu.log') as (process, qmp):
+        deadline = time.monotonic() + args.timeout
+        wait_marker(serial, 'installer: select setup mode:', process, deadline)
+        qmp.key('down')
+        qmp.key('ret')
+        for marker in ('installer: select language:', 'installer: enter username:'):
+            wait_marker(serial, marker, process, deadline)
+            qmp.key('ret')
+        wait_marker(serial, 'installer: select password mode:', process, deadline)
+        if args.password_profile:
+            qmp.key('down')
+        qmp.key('ret')
+        if args.password_profile:
+            wait_marker(serial, 'installer: enter password:', process, deadline)
+            for key in FIXTURE_PASSWORD:
+                qmp.key(key)
+            qmp.key('ret')
+        wait_marker(serial, 'installer: select target disk index:', process, deadline)
+        qmp.key('ret')
+        wait_marker(serial, 'installer: type INSTALL to confirm:', process, deadline)
+        # Exercise cancellation before granting the destructive confirmation.
+        qmp.key('esc')
+        wait_marker(serial, '[TEST] installer_cancel_safe: PASS', process, deadline)
+        if digest(disk) != blank_hash:
+            raise RuntimeError('installer wrote target before INSTALL confirmation')
+        print('[installer-qemu] cancellation preserved blank disk: PASS', flush=True)
+        qmp.key('ret')  # Select the same sole disposable disk again.
+        time.sleep(.3)
+        for key in 'install':
+            qmp.key(key)
+        qmp.key('ret')
+        wait_marker(serial, '[TEST] installer_complete: PASS', process, deadline)
+        qmp.command('screendump', {'filename': str(output / 'installed.ppm')})
+        print('[installer-qemu] installation: PASS', flush=True)
     env = dict(os.environ, OVMF_CODE=code, OVMF_VARS=variables)
     expected_theme = None
     expected_text_scale = None

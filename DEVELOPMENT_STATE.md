@@ -7,6 +7,7 @@ na bazie Flux z #58. System zgłasza `7.0.0-dev`.
 
 | Sprawdzony commit | Zakres i wynik |
 | --- | --- |
+| #61 `ca1e4c5a361c8fab773b6f5a8c1d351934a19d28` | [Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47360520267). Pobrane [ISO](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47360520267/artifacts/15855406141) ma SHA-256 `67a74c25b23eab53cc56c814b251c3b39ea20edfb815faa0279b30cf2afe6688`. [Przenośność](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47360520072) oraz [Iron Shield](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47360520165) zatrzymały się na linkowaniu testu sprzątania xHCI. W próbie lokalnej dołączenie produkcyjnego modułu wejścia przywróciło ten test. |
 | #61 `ba20e137e4744ece53ec57517e2b81226e0b13b0` | [Przenośność, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47357598851), [Iron Shield, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47357598800). [Flux](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47357598835/job/145126182132) przerwał próbę z uszkodzonymi ustawieniami na ekranie logowania. [Testowe ISO Iron Shield](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47357598800/artifacts/15852919201), SHA-256 `6ae02b6353af02146ad01526cf2ce477572e0eebc3790eca3ba8b3726dd2ae6a`. |
 | #61 `8812c4dfd5f2bce0143a5d39f398ddff9c45621c` | [Przenośność, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47297818691), [Iron Shield, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47297818656), [Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47297818716). [ISO z Actions](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47297818716/artifacts/15823209479), SHA-256 `4e5c135d7ddb0c4ec43daa090da486697771d3e8c6d61ec360273d81f1966dd3`. Lokalny QEMU na pobranym ISO potwierdził start z dwoma wyjściami GOP oraz wejście do Home po odłączeniu pierwszej klawiatury. |
 | #61 `d590c074cac986ba993dadaab1501d3067bf75d1` | [Przenośność 5.1–5.5, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47217916805) i [Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47217916784). Pobrane [ISO](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47217916784/artifacts/15781740145) ma SHA-256 `f19d5792ec8f4c1499ccfa7a28749ddcf6117af892af55dd8db32810958c04bd`. Po odłączeniu dowolnej z dwóch klawiatur USB można wejść do Home drugą klawiaturą przy wyłączonym i8042. [Iron Shield, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47217916749). |
@@ -65,13 +66,25 @@ W nieudanej próbie Flux na `ba20e13` zapis QMP wykazał kolejność
 gotowości pojawił się w połowie przeglądania listy. Sterownik testu
 odczytuje teraz jeden stan portu szeregowego na przebieg listy. Test hosta
 wymusza nadejście znacznika pomiędzy poleceniami i sprawdza kolejność
-oraz jednokrotne dostarczenie. Ponowna kwalifikacja wymaga uruchomienia
-pełnego scenariusza Flux.
+oraz jednokrotne dostarczenie. Pełny scenariusz Flux przeszedł na `ca1e4c5`.
 
-Następne wymaganie 5.3 dotyczy wymiany celu instalacji USB. Na pobranym
-`8812c4d` po wpisaniu INSTALL, odłączeniu dysku i dołączeniu innego
-o tej samej geometrii samo naciśnięcie Enter zapisało GPT na nowym dysku.
+W etapie 5.3 na pobranym ISO `8812c4d` po wpisaniu INSTALL, odłączeniu
+dysku i dołączeniu innego o tej samej geometrii samo naciśnięcie Enter
+zapisało GPT na nowym dysku. Pierwszy dysk zachował pusty nagłówek.
 Próbę wykonano na dwóch jednorazowych obrazach QEMU.
+
+Po poprawce instalator wiąże potwierdzenie z konkretnym podłączeniem
+dysku. W QEMU usunięcie jedynego celu podczas potwierdzania pozwoliło
+przejść do sesji Live i Home. Przy pozostawionym dysku AHCI wymiana
+dysku USB na nośnik o tym samym modelu, numerze seryjnym i rozmiarze
+wymagała nowego wyboru. Enter po wyborze nowego celu nie odziedziczył
+wcześniejszego INSTALL. Porównanie całych trzech obrazów przed próbą
+i po niej wykazało zgodność bajtów. Test rejestru nośników przeszedł
+z UBSan. SHA-256 lokalnego ISO do obu scenariuszy wynosi
+`18ffa22a9dcebb6c68ff86c4d99a4d749ab961adb14ae13111bfe91911c3659b`.
+
+Następny przypadek 5.3 obejmuje wymianę USB po zamontowaniu systemu
+plików i próbę zapisu z działającej aplikacji.
 
 ## Kontekst integracji Flux z 10 listopada 2026
 

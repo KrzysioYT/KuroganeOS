@@ -5,6 +5,7 @@ namespace {
 
 Entry g_entries[MAXIMUM_BLOCK_DEVICES]{};
 size_t g_count = 0U;
+uint64_t g_next_attachment_id = 1U;
 
 bool valid_model(const char* model) {
     return model != nullptr && model[0] != '\0';
@@ -23,11 +24,11 @@ bool register_device(
     }
     for (size_t index = 0U; index < g_count; ++index) {
         if (g_entries[index].device != device) continue;
-        g_entries[index] = {backend, backend_index, device, model};
+        g_entries[index] = {backend, backend_index, device, model, g_entries[index].attachment_id};
         return true;
     }
-    if (g_count >= MAXIMUM_BLOCK_DEVICES) return false;
-    g_entries[g_count++] = {backend, backend_index, device, model};
+    if (g_count >= MAXIMUM_BLOCK_DEVICES || g_next_attachment_id == 0U) return false;
+    g_entries[g_count++] = {backend, backend_index, device, model, g_next_attachment_id++};
     return true;
 }
 
@@ -65,6 +66,21 @@ size_t writable_device_count() {
         if (device != nullptr && !device->read_only) ++writable_count;
     }
     return writable_count;
+}
+
+bool is_current_writable(const Entry& selection, size_t* writable_index) {
+    size_t position = 0U;
+    for (size_t index = 0U; index < g_count; ++index) {
+        const Entry& current = g_entries[index];
+        if (current.device->read_only) continue;
+        if (current.attachment_id == selection.attachment_id &&
+            current.device == selection.device) {
+            if (writable_index != nullptr) *writable_index = position;
+            return true;
+        }
+        ++position;
+    }
+    return false;
 }
 
 bool writable_entry_at(size_t index, Entry* output) {
