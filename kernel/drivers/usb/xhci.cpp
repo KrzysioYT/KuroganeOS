@@ -1948,6 +1948,23 @@ bool matches_usb_test_sector(const uint8_t* bytes, size_t length) {
     return true;
 }
 
+// Do not attempt a media write to discover write protection.
+bool probe_mass_storage_write_protection(Controller& controller) {
+    namespace scsi = mass_storage::scsi;
+    uint8_t cdb[scsi::CDB6_SIZE]{};
+    uint8_t header[scsi::MODE_SENSE6_HEADER_SIZE]{};
+    size_t received = 0U;
+    mass_storage::CommandStatusWrapper status{};
+    bool write_protected = false;
+    return scsi::build_mode_sense6_header(cdb, sizeof(cdb)) &&
+        execute_mass_storage_bot(controller, primary_bulk_target(controller),
+            cdb, sizeof(cdb), mass_storage::DataDirection::In,
+            header, sizeof(header), &received, &status) &&
+        status.status == mass_storage::CommandStatus::Passed &&
+        scsi::parse_mode_sense6_write_protection(header, received, &write_protected) &&
+        write_protected;
+}
+
 bool initialize_mass_storage_block_device(Controller& controller) {
     if (controller.mass_storage_block_size == 0U ||
         controller.mass_storage_block_count == 0U) {
@@ -1986,6 +2003,7 @@ bool initialize_mass_storage_block_device(Controller& controller) {
         terminal::println("[TEST] xhci_mass_storage_known_read: PASS");
     }
 
+    controller.mass_storage_block.read_only = probe_mass_storage_write_protection(controller);
     // Enumeration only reads the medium. The unified storage layer owns the
     // opt-in scratch test, including preservation of the original sectors.
     controller.mass_storage_block_ready = true;
@@ -3586,7 +3604,9 @@ Status attach_hid_device(Controller& controller) {
     } else {
         log::write(
             log::Level::Info, "USB",
-            "xHCI USB Mass Storage read/write block device ready");
+            controller.mass_storage_block.read_only
+                ? "xHCI USB Mass Storage read-only block device ready"
+                : "xHCI USB Mass Storage read/write block device ready");
         terminal::println("[TEST] xhci_mass_storage_enumeration: PASS");
     }
     return Status::Ok;

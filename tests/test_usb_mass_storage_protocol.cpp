@@ -222,6 +222,23 @@ void test_scsi_cdbs() {
     const uint8_t request_sense[] = {0x03, 0, 0, 0, 18, 0};
     assert(std::memcmp(cdb, request_sense, sizeof(request_sense)) == 0);
 
+    assert(scsi::build_mode_sense6_header(cdb, sizeof(cdb)));
+    const uint8_t mode_sense[] = {0x1A, 0x08, 0x3F, 0, 4, 0};
+    assert(std::memcmp(cdb, mode_sense, sizeof(mode_sense)) == 0);
+    uint8_t header[] = {31U, 0U, 0x80U, 0U};
+    bool write_protected = false;
+    assert(scsi::parse_mode_sense6_write_protection(header, sizeof(header), &write_protected));
+    assert(write_protected);
+    header[2] = 0x10U; // DPO/FUA is not the write-protect bit.
+    assert(!scsi::parse_mode_sense6_write_protection(header, 3U, &write_protected));
+    assert(write_protected);
+    header[0] = 2U;
+    assert(!scsi::parse_mode_sense6_write_protection(header, sizeof(header), &write_protected));
+    assert(write_protected);
+    header[0] = 3U;
+    assert(scsi::parse_mode_sense6_write_protection(header, sizeof(header), &write_protected));
+    assert(!write_protected);
+
     std::memset(cdb, 0xCC, sizeof(cdb));
     assert(scsi::build_read_capacity10(cdb, sizeof(cdb)));
     assert(cdb[0] == 0x25U);

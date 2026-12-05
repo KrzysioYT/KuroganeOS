@@ -232,6 +232,25 @@ bool decode_command_status_wrapper(
 
 namespace scsi {
 
+bool build_mode_sense6_header(uint8_t* output, size_t capacity) {
+    uint8_t staged[CDB6_SIZE]{};
+    staged[0] = 0x1AU; // MODE SENSE (6)
+    staged[1] = 0x08U; // Disable block descriptors.
+    staged[2] = 0x3FU; // Current values, all supported pages.
+    staged[4] = MODE_SENSE6_HEADER_SIZE;
+    return publish_cdb(staged, sizeof(staged), output, capacity);
+}
+
+bool parse_mode_sense6_write_protection(const uint8_t* bytes, size_t length,
+    bool* write_protected) {
+    if (bytes == nullptr || write_protected == nullptr ||
+        length < MODE_SENSE6_HEADER_SIZE || bytes[0] < MODE_SENSE6_HEADER_SIZE - 1U) {
+        return false;
+    }
+    *write_protected = (bytes[2] & 0x80U) != 0U;
+    return true;
+}
+
 bool build_test_unit_ready(uint8_t* output, size_t capacity) {
     uint8_t staged[CDB6_SIZE]{};
     staged[0] = UINT8_C(0x00);

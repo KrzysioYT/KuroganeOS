@@ -87,6 +87,12 @@ constexpr size_t CDB6_SIZE = 6U;
 constexpr size_t CDB10_SIZE = 10U;
 constexpr size_t CDB16_SIZE = 16U;
 constexpr size_t CAPACITY16_REPLY_SIZE = 32U;
+constexpr size_t MODE_SENSE6_HEADER_SIZE = 4U;
+
+// Request the header only; the WP bit is in its device-specific byte.
+bool build_mode_sense6_header(uint8_t* output, size_t capacity);
+bool parse_mode_sense6_write_protection(const uint8_t* bytes, size_t length,
+    bool* write_protected);
 
 bool build_test_unit_ready(uint8_t* output, size_t capacity);
 bool build_inquiry(

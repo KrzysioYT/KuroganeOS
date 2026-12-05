@@ -193,7 +193,7 @@ def verify_damaged_settings(disk, output, env, timeout, password_profile):
           flush=True)
 
 
-def verify_read_only_target_recovery(iso, output, code, variables, timeout):
+def verify_read_only_target_recovery(iso, output, code, variables, timeout, transport="virtio"):
     disk = output / 'readonly-target.img'
     with disk.open('xb') as stream:
         stream.truncate(64 * 1024 * 1024)
@@ -201,16 +201,18 @@ def verify_read_only_target_recovery(iso, output, code, variables, timeout):
     vars_copy = output / 'readonly-vars.fd'
     shutil.copyfile(variables, vars_copy)
     serial = output / 'readonly-serial.log'
+    device = {'virtio': 'virtio-blk-pci,drive=target',
+              'usb': 'usb-storage,bus=xhci.0,drive=target'}[transport]
     command = ['qemu-system-x86_64', '-machine', 'q35,accel=tcg,i8042=off',
         '-cpu', 'max', '-smp', '4', '-m', '1024',
         '-drive', f'if=pflash,format=raw,unit=0,readonly=on,file={code}',
         '-drive', f'if=pflash,format=raw,unit=1,file={vars_copy}',
         '-drive', f'if=none,id=target,format=raw,file={disk},readonly=on',
-        '-device', 'virtio-blk-pci,drive=target',
         '-drive', f'if=none,id=cd,media=cdrom,readonly=on,file={iso}',
         '-device', 'ide-cd,drive=cd,bus=ide.1,bootindex=1',
         '-device', 'qemu-xhci,id=xhci', '-device', 'usb-kbd,bus=xhci.0',
-        '-device', 'usb-tablet,bus=xhci.0', '-net', 'none', '-display', 'none',
+        '-device', 'usb-tablet,bus=xhci.0', '-device', device,
+        '-net', 'none', '-display', 'none',
         '-serial', f'file:{serial}', '-monitor', 'none',
         '-no-reboot', '-no-shutdown']
     with monitored_vm(command, output / 'readonly-qemu.log') as (process, qmp):
@@ -222,7 +224,7 @@ def verify_read_only_target_recovery(iso, output, code, variables, timeout):
             text = serial.read_text(errors='replace') if serial.exists() else ''
             if 'installer: select language:' in text:
                 raise RuntimeError(
-                    'read-only target entered destructive installation setup')
+                    f'read-only {transport} target entered destructive installation setup')
             if '[TEST] installer_target_disk_unavailable: PASS' in text:
                 break
             if process.poll() is not None:
@@ -239,7 +241,7 @@ def verify_read_only_target_recovery(iso, output, code, variables, timeout):
         wait_marker(serial, DESKTOP, process, deadline)
         if digest(disk) != original_hash:
             raise RuntimeError('read-only target changed during recovery')
-        print('[installer-qemu] read-only target -> live recovery and Home: PASS',
+        print(f'[installer-qemu] read-only {transport} target -> live recovery and Home: PASS',
               flush=True)
 
 
@@ -414,6 +416,8 @@ def main():
                         help='reorder Dock through a real Home key event and verify disk/reboot')
     parser.add_argument('--password-profile', action='store_true',
                         help='qualify wrong/correct passwords and a damaged profile on disposable disks')
+    parser.add_argument('--readonly-only', choices=('virtio', 'usb'),
+                        help='test only the read-only target fallback for the selected transport')
     parser.add_argument('--removable-targets', action='store_true',
                         help='qualify USB removal and replacement during erase confirmation')
     parser.add_argument('--mounted-usb-image', type=Path,
@@ -421,6 +425,10 @@ def main():
     args = parser.parse_args()
     if not 60 <= args.timeout <= 240:
         parser.error('timeout must be 60..240 seconds per phase')
+    if args.readonly_only and (args.removable_targets or args.mounted_usb_image or
+                              args.desktop_lifecycle or args.dock_order_reboot or
+                              args.password_profile):
+        parser.error('--readonly-only cannot be combined with other installer scenarios')
     if args.dock_order_reboot and not args.desktop_lifecycle:
         parser.error('--dock-order-reboot requires --desktop-lifecycle')
     iso = args.iso.resolve()
@@ -432,6 +440,10 @@ def main():
     output = args.output.absolute()
     output.mkdir(parents=True, exist_ok=False)
     output = output.resolve()
+    if args.readonly_only:
+        verify_read_only_target_recovery(
+            iso, output, code, variables, args.timeout, args.readonly_only)
+        return
     if args.removable_targets:
         for with_spare in (False, True):
             verify_removable_target(iso, output, code, variables, args.timeout, with_spare)
