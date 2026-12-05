@@ -1,12 +1,13 @@
 # KuroganeOS — stan rozwoju
 
-## Gałąź robocza i kwalifikacja z 4 grudnia 2026
+## Gałąź robocza i kwalifikacja z 5 grudnia 2026
 
 PR #61 (`agent/road-to-9-closeout-20261130`) integruje poprawki z #60
 na bazie Flux z #58. System zgłasza `7.0.0-dev`.
 
 | Sprawdzony commit | Zakres i wynik |
 | --- | --- |
+| #61 `e226f0b58c9086c2655ef55e45163f949f0659ea` | [Przenośność, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47419995777), [Iron Shield, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47419996069), [Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47419995741). SHA-256 pobranego [ISO](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47419995741/artifacts/15886387777) wynosi `24ad47c11c29c9398408f559d95993f1bcfce7796022d3eae51fe7be329ec438`. Na tym ISO QEMU/UEFI potwierdził odzyskanie trybu Live po odłączeniu ostatniego dysku i unieważnienie potwierdzenia po podmianie celu. |
 | #61 `ca1e4c5a361c8fab773b6f5a8c1d351934a19d28` | [Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47360520267). Pobrane [ISO](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47360520267/artifacts/15855406141) ma SHA-256 `67a74c25b23eab53cc56c814b251c3b39ea20edfb815faa0279b30cf2afe6688`. [Przenośność](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47360520072) oraz [Iron Shield](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47360520165) zatrzymały się na linkowaniu testu sprzątania xHCI. W próbie lokalnej dołączenie produkcyjnego modułu wejścia przywróciło ten test. |
 | #61 `ba20e137e4744ece53ec57517e2b81226e0b13b0` | [Przenośność, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47357598851), [Iron Shield, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47357598800). [Flux](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47357598835/job/145126182132) przerwał próbę z uszkodzonymi ustawieniami na ekranie logowania. [Testowe ISO Iron Shield](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47357598800/artifacts/15852919201), SHA-256 `6ae02b6353af02146ad01526cf2ce477572e0eebc3790eca3ba8b3726dd2ae6a`. |
 | #61 `8812c4dfd5f2bce0143a5d39f398ddff9c45621c` | [Przenośność, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47297818691), [Iron Shield, 6/6](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47297818656), [Flux, 3/3](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47297818716). [ISO z Actions](https://github.com/KrzysioYT/KuroganeOS/actions/runs/47297818716/artifacts/15823209479), SHA-256 `4e5c135d7ddb0c4ec43daa090da486697771d3e8c6d61ec360273d81f1966dd3`. Lokalny QEMU na pobranym ISO potwierdził start z dwoma wyjściami GOP oraz wejście do Home po odłączeniu pierwszej klawiatury. |
@@ -83,8 +84,27 @@ i po niej wykazało zgodność bajtów. Test rejestru nośników przeszedł
 z UBSan. SHA-256 lokalnego ISO do obu scenariuszy wynosi
 `18ffa22a9dcebb6c68ff86c4d99a4d749ab961adb14ae13111bfe91911c3659b`.
 
-Następny przypadek 5.3 obejmuje wymianę USB po zamontowaniu systemu
-plików i próbę zapisu z działającej aplikacji.
+Osobna próba etapu 5.3 uruchamia system z dysku USB z wyłączonym i8042.
+Ustawienia zapisują zmianę na oryginale. Po wymianie dysku na tym samym
+porcie kolejny zapis zwraca błąd, a suma całego zamiennika pozostaje taka
+sama. Testy hosta sprawdziły zachowanie zamontowanego KuroFS po podmianie
+oraz odpowiedzi xHCI po utracie urządzenia i przy zajętym kontrolerze.
+
+W trzech kolejnych instalacjach QEMU instalator widział równocześnie
+AHCI, NVMe i USB. Każda instalacja zmieniła wyłącznie wybrany dysk.
+`sgdisk --verify` potwierdził GPT, a ponowne uruchomienie z samego
+wybranego dysku, ze świeżymi zmiennymi UEFI i bez ISO, doszło do Home
+w profilu zainstalowanego systemu. Test porównał sumy całych obrazów.
+Lokalne ISO do tych prób miało SHA-256
+`ac90c51a5554d0bdceb72550e615f475579ad4b96638bd6670c3a060ad0d365f`,
+a obraz dysku użyty w próbie podmiany zamontowanego systemu
+`7e8bb116f085c6d2f64a8c53853cf7f215837f5027e87a76f4d6b78b8ebc9ab9`.
+Pełne lokalne testy hosta zatrzymały się na odmowie utworzenia gniazda
+AF_UNIX przez środowisko. Powyższe próby QEMU używały QMP przez stdio.
+
+Następny otwarty przypadek 5.3 dotyczy ochrony przed zapisem. Na ISO
+`e226f0b` instalator wszedł do wyboru języka mimo podłączenia jedynie
+dysku USB udostępnionego przez QEMU w trybie tylko do odczytu.
 
 ## Kontekst integracji Flux z 10 listopada 2026
 

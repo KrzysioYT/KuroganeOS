@@ -14,7 +14,12 @@ constexpr uint32_t SECTOR_SIZE = 512U;
 constexpr uint64_t SECTOR_COUNT = 128U;
 uint8_t disk[SECTOR_SIZE * SECTOR_COUNT]{};
 bool root_is_mounted = false;
-bool backend_was_mounted = false;
+const fs::vfs::FileSystem* mounted_backend = nullptr;
+struct Attachment {
+    bool online;
+    unsigned flushes;
+};
+Attachment original{true, 0U};
 
 storage::block::Status read_blocks(
     void*, uint64_t first, uint64_t count, void* output) {
@@ -40,12 +45,14 @@ storage::block::Status write_blocks(
     return storage::block::Status::Ok;
 }
 
-storage::block::Status flush_device(void*) {
-    return storage::block::Status::Ok;
+storage::block::Status flush_device(void* context) {
+    auto& attachment = *static_cast<Attachment*>(context);
+    ++attachment.flushes;
+    return attachment.online ? storage::block::Status::Ok : storage::block::Status::NoDevice;
 }
 
 storage::block::Device device{
-    nullptr,
+    &original,
     SECTOR_SIZE,
     SECTOR_COUNT,
     read_blocks,
@@ -79,7 +86,7 @@ vfs::Status mount_backend(
         root.type != vfs::NodeType::Directory) {
         return vfs::Status::BackendFailure;
     }
-    backend_was_mounted = true;
+    mounted_backend = filesystem;
     if (handle != nullptr) {
         handle->slot = 2U;
         handle->generation = 1U;
@@ -111,7 +118,7 @@ int main() {
                 "format explicit raw KuroFS fixture") ||
         !expect(
             kurofs_volume::mount(&device) == kurofs_volume::Status::Ok &&
-            kurofs_volume::mounted() && backend_was_mounted,
+            kurofs_volume::mounted() && mounted_backend != nullptr,
             "mount raw KuroFS through production adapter") ||
         !expect(
             kurofs_volume::mount(&device) ==
@@ -119,6 +126,13 @@ int main() {
             "reject duplicate raw KuroFS mount")) {
         return 1;
     }
+    if (!expect(mounted_backend->operations.sync(mounted_backend->context) == vfs::Status::Ok,
+                "mounted KuroFS flushes its original attachment")) return 1;
+    Attachment replacement{true, 0U};
+    original.online = false;
+    device.context = &replacement;
+    if (!expect(mounted_backend->operations.sync(mounted_backend->context) == vfs::Status::IoError &&
+                replacement.flushes == 0U, "old KuroFS mount cannot flush a replacement")) return 1;
     std::puts("KuroFS production volume adapter tests passed");
     return 0;
 }

@@ -3,12 +3,14 @@
 import importlib.util
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
-spec = importlib.util.spec_from_file_location('installer_qemu', Path(__file__).resolve().parents[1] /
-    'scripts/qualification/installer-qemu.py')
+qualification = Path(__file__).resolve().parents[1] / 'scripts/qualification'
+sys.path.insert(0, str(qualification))
+spec = importlib.util.spec_from_file_location('installer_qemu', qualification / 'installer-qemu.py')
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 

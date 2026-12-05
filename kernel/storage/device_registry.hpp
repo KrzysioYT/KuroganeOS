@@ -25,6 +25,12 @@ struct Entry {
     uint64_t attachment_id;
 };
 
+// Returns a nonzero attachment ID, or zero when registration fails.
+uint64_t register_attachment(
+    Backend backend,
+    size_t backend_index,
+    const block::Device* device,
+    const char* model);
 bool register_device(
     Backend backend,
     size_t backend_index,

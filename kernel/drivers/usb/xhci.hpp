@@ -28,6 +28,7 @@ enum class Status : uint8_t {
     DeviceRegistrationFailed,
     ControllerHaltTimeout,
     ResourceReleaseFailed,
+    ControllerBusy,
 };
 
 Status initialize(

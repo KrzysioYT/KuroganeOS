@@ -225,6 +225,28 @@ struct Controller {
 };
 
 Controller g_controller{};
+// Bulk transfers and hotplug both consume the controller's event ring. Never
+// recycle a slot while a synchronous operation owns it, including on another CPU.
+uint8_t g_controller_in_use = 0U;
+
+class ControllerUse {
+public:
+    explicit ControllerUse(size_t attempts = 1U) {
+        while (attempts-- != 0U) {
+            if (!__atomic_test_and_set(&g_controller_in_use, __ATOMIC_ACQUIRE)) {
+                acquired = true;
+                break;
+            }
+            __asm__ volatile("pause");
+        }
+    }
+    ~ControllerUse() {
+        if (acquired) __atomic_clear(&g_controller_in_use, __ATOMIC_RELEASE);
+    }
+    ControllerUse(const ControllerUse&) = delete;
+    ControllerUse& operator=(const ControllerUse&) = delete;
+    bool acquired = false;
+};
 
 void clear_bytes(void* destination, size_t count) {
     auto* bytes = static_cast<uint8_t*>(destination);
@@ -406,12 +428,17 @@ Status quiesce_dma(Controller& controller) {
     return Status::Ok;
 }
 
+void withdraw_mass_storage(Controller& controller) {
+    if (controller.mass_storage_block.context != nullptr) {
+        static_cast<void>(storage::device_registry::unregister_device(&controller.mass_storage_block));
+        controller.mass_storage_block.context = nullptr;
+    }
+    controller.mass_storage_block_ready = false;
+}
+
 Status remove_hid_devices(Controller* controller) {
     if (controller == nullptr) return Status::InvalidArgument;
-    if (controller->mass_storage_block.context != nullptr) {
-        static_cast<void>(storage::device_registry::unregister_device(
-            &controller->mass_storage_block));
-    }
+    withdraw_mass_storage(*controller);
     device::DeviceId* const children[] = {
         &controller->keyboard_device,
         &controller->mouse_device,
@@ -1863,50 +1890,43 @@ storage::block::Status synchronize_mass_storage(Controller& controller) {
     return synchronize_scsi_cache(controller, primary_bulk_target(controller));
 }
 
-storage::block::Status mass_storage_block_read(
-    void* context,
-    uint64_t first_block,
-    uint64_t block_count,
-    void* destination) {
-    auto* controller = static_cast<Controller*>(context);
-    if (controller == nullptr ||
-        controller != &g_controller ||
-        !controller->mass_storage_block_ready ||
-        !controller->mass_storage_present ||
-        controller->hid_lifecycle != HidLifecycle::Active) {
+template <typename Operation>
+storage::block::Status with_attached_storage(void* attachment, Operation operation) {
+    // Let brief polling finish; never wait indefinitely for a controller owner.
+    const ControllerUse use(1024U);
+    if (!use.acquired) return storage::block::Status::DeviceBusy;
+    if (!g_controller.initialized || attachment == nullptr ||
+        attachment != g_controller.mass_storage_block.context ||
+        !g_controller.mass_storage_block_ready || !g_controller.mass_storage_present ||
+        g_controller.hid_lifecycle != HidLifecycle::Active || g_controller.port_id == 0U) {
         return storage::block::Status::NoDevice;
     }
-    return read_mass_storage_blocks(
-        *controller, first_block, block_count, destination);
+    const size_t offset = OP_PORTS + static_cast<size_t>(g_controller.port_id - 1U) * PORT_STRIDE;
+    const uint32_t port = read32(g_controller.operational, offset);
+    // A replacement may already be physically present before the next poll.
+    if (port == UINT32_MAX || (port & PORT_CONNECTED) == 0U ||
+        (port & PORT_CONNECT_CHANGED) != 0U) {
+        return storage::block::Status::NoDevice;
+    }
+    return operation(g_controller);
+}
+
+storage::block::Status mass_storage_block_read(
+    void* attachment, uint64_t first_block, uint64_t block_count, void* destination) {
+    return with_attached_storage(attachment, [&](Controller& controller) {
+        return read_mass_storage_blocks(controller, first_block, block_count, destination);
+    });
 }
 
 storage::block::Status mass_storage_block_write(
-    void* context,
-    uint64_t first_block,
-    uint64_t block_count,
-    const void* source) {
-    auto* controller = static_cast<Controller*>(context);
-    if (controller == nullptr ||
-        controller != &g_controller ||
-        !controller->mass_storage_block_ready ||
-        !controller->mass_storage_present ||
-        controller->hid_lifecycle != HidLifecycle::Active) {
-        return storage::block::Status::NoDevice;
-    }
-    return write_mass_storage_blocks(
-        *controller, first_block, block_count, source);
+    void* attachment, uint64_t first_block, uint64_t block_count, const void* source) {
+    return with_attached_storage(attachment, [&](Controller& controller) {
+        return write_mass_storage_blocks(controller, first_block, block_count, source);
+    });
 }
 
-storage::block::Status mass_storage_block_flush(void* context) {
-    auto* controller = static_cast<Controller*>(context);
-    if (controller == nullptr ||
-        controller != &g_controller ||
-        !controller->mass_storage_block_ready ||
-        !controller->mass_storage_present ||
-        controller->hid_lifecycle != HidLifecycle::Active) {
-        return storage::block::Status::NoDevice;
-    }
-    return synchronize_mass_storage(*controller);
+storage::block::Status mass_storage_block_flush(void* attachment) {
+    return with_attached_storage(attachment, synchronize_mass_storage);
 }
 
 constexpr char USB_TEST_MAGIC[] = "KUROGANE_USB_READ_V1";
@@ -1935,7 +1955,7 @@ bool initialize_mass_storage_block_device(Controller& controller) {
     }
 
     controller.mass_storage_block = {
-        &controller,
+        nullptr,
         controller.mass_storage_block_size,
         controller.mass_storage_block_count,
         mass_storage_block_read,
@@ -1969,15 +1989,20 @@ bool initialize_mass_storage_block_device(Controller& controller) {
     // Enumeration only reads the medium. The unified storage layer owns the
     // opt-in scratch test, including preservation of the original sectors.
     controller.mass_storage_block_ready = true;
-    if (!storage::device_registry::register_device(
+    const uint64_t attachment = storage::device_registry::register_attachment(
             storage::device_registry::Backend::UsbMassStorage,
             0U,
             &controller.mass_storage_block,
-            "USB Mass Storage")) {
+            "USB Mass Storage");
+    if (attachment == 0U) {
         controller.mass_storage_block_ready = false;
         controller.mass_storage_block = {};
         return false;
     }
+    // The block ABI carries an opaque context. This value identifies one
+    // attachment for the lifetime of the kernel; it is never dereferenced.
+    static_assert(sizeof(uintptr_t) >= sizeof(attachment));
+    controller.mass_storage_block.context = reinterpret_cast<void*>(static_cast<uintptr_t>(attachment));
     return true;
 }
 
@@ -3406,7 +3431,7 @@ bool progress_companion_lifecycle(Controller& controller) {
             return false;
         }
         if ((port & PORT_CONNECTED) == 0U ||
-            (port & (UINT32_C(1) << 17U)) != 0U) {
+            (port & PORT_CONNECT_CHANGED) != 0U) {
             companion.hid_lifecycle =
                 HidLifecycle::DrainInput;
             acknowledge_port_change(
@@ -3568,6 +3593,7 @@ Status attach_hid_device(Controller& controller) {
 }
 
 void fail_hotplug(Controller& controller, Status reason) {
+    withdraw_mass_storage(controller);
     controller.initialized = false;
     controller.hid_lifecycle = HidLifecycle::Failed;
     controller.companion.hid_lifecycle = HidLifecycle::Failed;
@@ -3606,7 +3632,7 @@ bool progress_hid_lifecycle(Controller& controller) {
         }
         // CSC also catches a disconnect/reconnect completed between polls.
         // The new physical attachment must never inherit the old slot/handle.
-        if ((port & PORT_CONNECTED) == 0U || (port & (UINT32_C(1) << 17U)) != 0U) {
+        if ((port & PORT_CONNECTED) == 0U || (port & PORT_CONNECT_CHANGED) != 0U) {
             controller.hid_lifecycle = HidLifecycle::DrainInput;
             acknowledge_port_change(controller, controller.port_id);
         }
@@ -3697,6 +3723,8 @@ Status initialize(
     const pci::Device& pci_device,
     device::DeviceId parent_device,
     device::DriverId owner_driver) {
+    const ControllerUse use;
+    if (!use.acquired) return Status::ControllerBusy;
     if (g_controller.initialized) return Status::AlreadyInitialized;
     if (pci_device.class_code != 0x0CU || pci_device.subclass != 0x03U ||
         pci_device.programming_interface != 0x30U ||
@@ -3781,6 +3809,8 @@ Status initialize(
 }
 
 size_t poll(size_t budget) {
+    const ControllerUse use;
+    if (!use.acquired) return 0U;
     if (!g_controller.initialized || budget == 0U) return 0U;
     if (!progress_hid_lifecycle(g_controller) &&
         g_controller.hid_lifecycle != HidLifecycle::WaitingForDevice &&
@@ -3967,6 +3997,7 @@ const char* status_message(Status status) {
         case Status::DeviceRegistrationFailed: return "USB device registration failed";
         case Status::ControllerHaltTimeout:
             return "xHCI halt timeout; DMA resources quarantined";
+        case Status::ControllerBusy: return "xHCI controller busy";
         case Status::ResourceReleaseFailed:
             return "xHCI resource release failed; ownership retained";
     }

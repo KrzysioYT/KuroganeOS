@@ -440,6 +440,41 @@ int main() {
     assert(doorbells[1U] == UINT32_MAX);
     std::puts("xHCI unreadable companion port contains both HID paths before polling: PASS");
 
+    alignas(4) static uint8_t storage_ports[OP_PORTS + PORT_STRIDE]{};
+    auto* const previous = reinterpret_cast<void*>(uintptr_t{1U});
+    auto* const current = reinterpret_cast<void*>(uintptr_t{2U});
+    g_controller.initialized = true;
+    g_controller.operational = storage_ports;
+    g_controller.port_id = 1U;
+    g_controller.mass_storage_block.context = current;
+    g_controller.mass_storage_block_ready = true;
+    g_controller.mass_storage_present = true;
+    g_controller.hid_lifecycle = HidLifecycle::Active;
+    write32(storage_ports, OP_PORTS, PORT_CONNECTED);
+    using BlockStatus = storage::block::Status;
+    assert(mass_storage_block_read(previous, 0U, 1U, sector) == BlockStatus::NoDevice);
+    assert(mass_storage_block_write(previous, 0U, 1U, sector) == BlockStatus::NoDevice);
+    assert(mass_storage_block_flush(previous) == BlockStatus::NoDevice);
+    assert(with_attached_storage(current, [](Controller&) { return BlockStatus::Ok; }) == BlockStatus::Ok);
+    {
+        const ControllerUse in_flight;
+        assert(in_flight.acquired);
+        assert(poll(8U) == 0U);
+        assert(mass_storage_block_write(current, 0U, 1U, sector) == BlockStatus::DeviceBusy);
+    }
+    write32(storage_ports, OP_PORTS, PORT_CONNECTED | PORT_CONNECT_CHANGED);
+    assert(mass_storage_block_flush(current) == BlockStatus::NoDevice);
+    g_controller.mass_storage_block = {current, 512U, 1U, mass_storage_block_read,
+                                       mass_storage_block_write, mass_storage_block_flush};
+    assert(storage::device_registry::register_device(storage::device_registry::Backend::UsbMassStorage,
+                                                     0U, &g_controller.mass_storage_block, "USB"));
+    storage::device_registry::Entry selected{};
+    assert(storage::device_registry::writable_entry_at(0U, &selected));
+    fail_hotplug(g_controller, Status::MmioUnavailable);
+    assert(!storage::device_registry::is_current_writable(selected));
+    assert(!g_controller.mass_storage_block_ready && g_controller.mass_storage_block.context == nullptr);
+    std::puts("xHCI stale block I/O, unobserved port replacement and controller ownership: PASS");
+
     std::puts("xHCI transfer completion ownership regression: PASS");
     std::puts("xHCI bounded input backpressure and exact-once retry: PASS");
     std::puts("xHCI disconnect releases, slot retirement and failure quarantine: PASS");

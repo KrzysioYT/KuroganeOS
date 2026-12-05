@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
 """Install ISO onto a newly created file, then boot that disk twice without ISO."""
 import argparse
-from contextlib import contextmanager
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
-import select
 import subprocess
 import tempfile
 import time
+
+from qemu_guest import digest, firmware, monitored_vm, wait_marker
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALLED_PROFILE = '[TEST] installed_account_profile: PASS'
@@ -24,34 +23,6 @@ INVALID_PROFILE = '[TEST] installed_account_profile_invalid_blocked: PASS'
 REJECTED_PROFILE = '[TEST] installed_login_invalid_profile_rejected: PASS'
 # Public keyboard fixture for disposable VM disks; never accept real passwords.
 FIXTURE_PASSWORD = 'flux8'
-
-
-def firmware():
-    code = os.environ.get('OVMF_CODE')
-    variables = os.environ.get('OVMF_VARS')
-    candidates = [Path('/usr/share/OVMF/OVMF_CODE_4M.fd'), Path('/usr/share/OVMF/OVMF_CODE.fd')]
-    if shutil.which('brew'):
-        prefix = subprocess.check_output(['brew', '--prefix', 'qemu'], text=True).strip()
-        candidates.append(Path(prefix) / 'share/qemu/edk2-x86_64-code.fd')
-    if not code:
-        code = next((str(p) for p in candidates if p.is_file()), None)
-    if code and not variables:
-        p = Path(code)
-        name = {'OVMF_CODE_4M.fd': 'OVMF_VARS_4M.fd', 'OVMF_CODE.fd': 'OVMF_VARS.fd',
-                'edk2-x86_64-code.fd': 'edk2-i386-vars.fd'}.get(p.name)
-        if name:
-            variables = str(p.with_name(name))
-    if not code or not variables or not Path(code).is_file() or not Path(variables).is_file():
-        raise RuntimeError('set OVMF_CODE and OVMF_VARS to a matched firmware pair')
-    return code, variables
-
-
-def digest(path):
-    h = hashlib.sha256()
-    with path.open('rb') as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b''):
-            h.update(block)
-    return h.hexdigest()
 
 
 def saved_theme(text):
@@ -222,20 +193,6 @@ def verify_damaged_settings(disk, output, env, timeout, password_profile):
           flush=True)
 
 
-def wait_marker(serial, marker, process, deadline, offset=0):
-    while time.monotonic() < deadline:
-        text = serial.read_text(errors='replace') if serial.exists() else ''
-        if re.search(r'PANIC_BEGIN|FATAL ERROR|\[TEST\] installer_complete: FAIL', text):
-            raise RuntimeError('installer failed; inspect install-serial.log')
-        position = text.find(marker, offset)
-        if position >= 0:
-            return position + len(marker)
-        if process.poll() is not None:
-            raise RuntimeError('QEMU exited before ' + marker)
-        time.sleep(.1)
-    raise TimeoutError('waiting for ' + marker)
-
-
 def verify_read_only_target_recovery(iso, output, code, variables, timeout):
     disk = output / 'readonly-target.img'
     with disk.open('xb') as stream:
@@ -284,60 +241,6 @@ def verify_read_only_target_recovery(iso, output, code, variables, timeout):
             raise RuntimeError('read-only target changed during recovery')
         print('[installer-qemu] read-only target -> live recovery and Home: PASS',
               flush=True)
-
-
-class QMP:
-    def __init__(self, process):
-        self.input = process.stdin
-        self.output = process.stdout
-        self.pending = bytearray()
-        if 'QMP' not in self.read(time.monotonic() + 10):
-            raise RuntimeError('missing QMP greeting')
-        self.command('qmp_capabilities')
-
-    def read(self, deadline):
-        while b'\n' not in self.pending:
-            readable, _, _ = select.select([self.output], [], [], max(0, deadline - time.monotonic()))
-            if not readable:
-                raise TimeoutError('waiting for QMP reply')
-            chunk = os.read(self.output.fileno(), 65536)
-            if not chunk:
-                raise RuntimeError('QMP disconnected')
-            self.pending.extend(chunk)
-        line, _, self.pending = self.pending.partition(b'\n')
-        return json.loads(line)
-
-    def command(self, name, arguments=None):
-        request = {'execute': name, 'arguments': arguments or {}}
-        self.input.write((json.dumps(request) + '\n').encode())
-        self.input.flush()
-        deadline = time.monotonic() + 10
-        while True:
-            response = self.read(deadline)
-            if 'error' in response:
-                raise RuntimeError(response['error'])
-            if 'return' in response:
-                return response['return']
-
-    def key(self, key):
-        self.command('send-key', {'keys': [{'type': 'qcode', 'data': key}], 'hold-time': 100})
-        time.sleep(.2)
-
-
-@contextmanager
-def monitored_vm(command, log):
-    with log.open('wb') as errors, subprocess.Popen(
-            [*command, '-qmp', 'stdio'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=errors) as process:
-        try:
-            yield process, QMP(process)
-        finally:
-            process.terminate()
-            try:
-                process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
 
 
 def verify_removable_target(iso, output, code, variables, timeout, with_spare):
@@ -436,6 +339,70 @@ def verify_removable_target(iso, output, code, variables, timeout, with_spare):
               flush=True)
 
 
+def verify_mounted_usb_root(image, output, code, variables, timeout):
+    serial = output / 'mounted-root-serial.log'
+    with tempfile.TemporaryDirectory(prefix='ku-root-') as scratch:
+        directory = Path(scratch)
+        vars_copy = directory / 'vars.fd'
+        shutil.copyfile(variables, vars_copy)
+        command = ['qemu-system-x86_64', '-machine', 'q35,accel=tcg,i8042=off', '-cpu', 'max',
+                   '-smp', '4', '-m', '1024', '-display', 'none', '-monitor', 'none',
+                   '-net', 'none', '-no-shutdown', '-no-reboot', '-serial', f'file:{serial}',
+                   '-drive', f'if=pflash,format=raw,unit=0,readonly=on,file={code}',
+                   '-drive', f'if=pflash,format=raw,unit=1,file={vars_copy}',
+                   '-device', 'qemu-xhci,id=usb', '-device', 'usb-kbd,bus=usb.0,port=2']
+        for name in ('original', 'replacement'):
+            disk = directory / f'{name}.img'
+            with disk.open('xb') as copy, image.open('rb') as source:
+                shutil.copyfileobj(source, copy, 1024 * 1024)
+            command.extend(['-drive', f'if=none,id={name},format=raw,file={disk}'])
+        replacement = directory / 'replacement.img'
+        before = digest(replacement)
+        command.extend(['-device', 'usb-storage,bus=usb.0,port=1,id=mounted,drive=original,'
+                                   'serial=KUROOT,bootindex=1'])
+        with monitored_vm(command, output / 'mounted-root-qemu.log') as (process, qmp):
+            deadline = time.monotonic() + timeout
+            cursor = 0
+
+            def expect(marker):
+                nonlocal cursor
+                cursor = wait_marker(serial, marker, process, deadline, cursor)
+
+            expect('[TEST] fat32_vfs_read: PASS')
+            expect('[TEST] red_flux_login_surface: PASS')
+            qmp.key('ret')
+            expect(HOME_FRAME)
+            qmp.command('send-key', {'keys': [{'type': 'qcode', 'data': key}
+                        for key in ('ctrl', 'alt', 'f7')], 'hold-time': 100})
+            expect('[TEST] flux_settings_keyboard_ready: PASS')
+            qmp.key('tab')
+            expect('[INPUT] flux_settings_keyboard_focus: PASS')
+            qmp.key('ret')
+            expect('[TEST] flux_theme_persistence: PASS')
+            qmp.command('device_del', {'id': 'mounted'})
+            expect('device disconnected; slot retired')
+            qmp.command('device_add', {'driver': 'usb-storage', 'bus': 'usb.0', 'port': '1',
+                        'drive': 'replacement', 'id': 'newdisk', 'serial': 'KUROOT'})
+            expect('[TEST] xhci_mass_storage_enumeration: PASS')
+            qmp.key('ret')
+            expect('[TEST] flux_theme_persistence: ')
+            start = cursor
+            expect('\n')
+            if serial.read_text(errors='replace')[start:cursor].strip() != 'FAIL':
+                raise RuntimeError('Settings accepted a write through the removed root volume')
+        guest_log = serial.read_text(errors='replace')
+        if ('[TEST] xhci_keyboard_enumeration: PASS' not in guest_log or
+                '[TEST] usb_hid_keyboard_input: PASS' not in guest_log):
+            raise RuntimeError('missing USB keyboard evidence on the boot storage controller')
+        after = digest(replacement)
+        if after != before:
+            raise RuntimeError('old mount changed the contents of the replacement USB disk')
+        (output / 'mounted-root-hashes.json').write_text(
+            json.dumps({'before': before, 'after': after}, indent=2) + '\n')
+        print('[installer-qemu] mounted USB root: stale write refused, replacement preserved: PASS',
+              flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--iso', required=True, type=Path)
@@ -449,6 +416,8 @@ def main():
                         help='qualify wrong/correct passwords and a damaged profile on disposable disks')
     parser.add_argument('--removable-targets', action='store_true',
                         help='qualify USB removal and replacement during erase confirmation')
+    parser.add_argument('--mounted-usb-image', type=Path,
+                        help='also exchange two disposable copies of a bootable FAT32 root image')
     args = parser.parse_args()
     if not 60 <= args.timeout <= 240:
         parser.error('timeout must be 60..240 seconds per phase')
@@ -457,6 +426,8 @@ def main():
     iso = args.iso.resolve()
     if not iso.is_file():
         parser.error('ISO must be a regular file')
+    if args.mounted_usb_image and (not args.removable_targets or not args.mounted_usb_image.is_file()):
+        parser.error('--mounted-usb-image requires --removable-targets and a regular disk image')
     code, variables = firmware()
     output = args.output.absolute()
     output.mkdir(parents=True, exist_ok=False)
@@ -464,6 +435,8 @@ def main():
     if args.removable_targets:
         for with_spare in (False, True):
             verify_removable_target(iso, output, code, variables, args.timeout, with_spare)
+        if args.mounted_usb_image:
+            verify_mounted_usb_root(args.mounted_usb_image, output, code, variables, args.timeout)
         return
     disk = output / 'installed.img'
     # Never accept an existing target or physical disk. This is the only writable

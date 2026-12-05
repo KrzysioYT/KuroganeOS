@@ -920,7 +920,8 @@ void run_interactive(
         }
     }
 
-    const storage::block::Device* target = selection.device;
+    const storage::block::Device confirmed_disk = *selection.device;
+    const storage::block::Device* target = &confirmed_disk;
     draw_progress(1U, "PARTITIONING TARGET DISK");
     disk_layout::Layout layout{};
     const disk_layout::Status layout_status =
