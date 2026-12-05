@@ -46,6 +46,13 @@ int main() {
     assert(entry.device == &sata);
     assert(!device_registry::writable_entry_at(1U, &entry));
 
+    const device_registry::Entry first = entry;
+    assert(first.attachment_id != 0U);
+    assert(device_registry::is_current_writable(first));
+    device_registry::Entry second{};
+    assert(device_registry::entry_at(1U, &second));
+    assert(!device_registry::is_current_writable(second));
+
     // Re-registering the same device updates metadata but never duplicates it.
     assert(device_registry::register_device(
         device_registry::Backend::Other, 7U, &sata, "remapped SATA"));
@@ -53,12 +60,26 @@ int main() {
     assert(device_registry::entry_at(0U, &entry));
     assert(entry.backend == device_registry::Backend::Other);
     assert(entry.backend_index == 7U);
+    assert(entry.attachment_id == first.attachment_id);
+    assert(device_registry::is_current_writable(first));
 
     assert(device_registry::unregister_device(&sata));
     assert(device_registry::device_count() == 1U);
     assert(device_registry::device_at(0U) == &nvme);
     assert(device_registry::writable_device_count() == 0U);
     assert(!device_registry::unregister_device(&sata));
+
+    assert(!device_registry::is_current_writable(first));
+    nvme.read_only = false;
+    size_t position = 99U;
+    assert(device_registry::is_current_writable(second, &position));
+    assert(position == 0U); // The registry compacted.
+    assert(device_registry::register_device(
+        device_registry::Backend::Other, 7U, &sata, "remapped SATA"));
+    assert(device_registry::writable_entry_at(1U, &entry));
+    assert(entry.attachment_id != first.attachment_id);
+    assert(!device_registry::is_current_writable(first));
+    assert(device_registry::is_current_writable(entry));
 
     block::Device invalid{};
     assert(!device_registry::register_device(
@@ -69,6 +90,11 @@ int main() {
     device_registry::reset();
     assert(device_registry::device_count() == 0U);
     assert(device_registry::writable_device_count() == 0U);
+    assert(device_registry::register_device(
+        device_registry::Backend::Other, 7U, &sata, "remapped SATA"));
+    assert(!device_registry::is_current_writable(entry));
+    assert(!device_registry::is_current_writable({}));
+    device_registry::reset();
     std::cout << "Generic storage device registry: PASS\n";
     return 0;
 }

@@ -198,7 +198,7 @@ void draw_option(
     }
 }
 
-drivers::keyboard::KeyEvent wait_key() {
+drivers::keyboard::KeyEvent wait_key(const storage::device_registry::Entry* target = nullptr) {
     for (;;) {
         // Early installer runs before the normal interrupt/input loop. Poll
         // every active producer, then consume only the transport-neutral queue.
@@ -208,6 +208,11 @@ drivers::keyboard::KeyEvent wait_key() {
         }
         static_cast<void>(input::pump());
         input::Event event{};
+        if (target != nullptr && !storage::device_registry::is_current_writable(*target)) {
+            // Discard input intended for the disk that just disappeared.
+            while (input::try_read(&event)) {}
+            return {};
+        }
         while (input::try_read(&event)) {
             if (event.type != input::EventType::KeyDown) continue;
             return {
@@ -681,42 +686,36 @@ void draw_progress(size_t stage, const char* label) {
     graphics::draw_text(x + 30, 365, step, kAccentBright, kPanel, 1U, true);
 }
 
-const storage::block::Device* choose_disk() {
-    const size_t count = storage::device_registry::writable_device_count();
-    if (count == 0U) fail("NO WRITABLE BLOCK DEVICE DETECTED");
+bool choose_disk(storage::device_registry::Entry* target, bool target_changed) {
     size_t selected = 0U;
     for (;;) {
-        draw_setup_title("SELECT TARGET DISK",
-                         "THE SELECTED DISK WILL BE ERASED");
+        const size_t count = storage::device_registry::writable_device_count();
+        if (count == 0U) return false;
+        if (selected >= count) selected = count - 1U;
+        draw_setup_title("SELECT TARGET DISK", target_changed
+            ? "PREVIOUS TARGET CHANGED - SELECT A DISK AGAIN"
+            : "THE SELECTED DISK WILL BE ERASED");
         const int32_t width = static_cast<int32_t>(graphics::width());
         const int32_t x = width / 2 - 250;
         storage::device_registry::Entry entry{};
-        const bool available =
-            storage::device_registry::writable_entry_at(selected, &entry) &&
-            entry.device != nullptr;
+        if (!storage::device_registry::writable_entry_at(selected, &entry)) continue;
         graphics::fill_rect(x, 220, 500, 120, kPanelRaised);
         graphics::draw_rect(x, 220, 500, 120, kAccent, 2U);
         graphics::draw_text(
             x + 24, 242,
-            available && entry.model != nullptr
-                ? entry.model
-                : "UNKNOWN BLOCK DEVICE",
+            entry.model,
             kText, kPanelRaised, 1U, true);
         char size_line[64] = "SIZE: ";
         char size_text[24]{};
-        const uint64_t mib = available
-            ? (entry.device->sector_count * entry.device->sector_size) /
-                (1024U * 1024U)
-            : 0U;
+        const uint64_t mib = (entry.device->sector_count * entry.device->sector_size) /
+            (1024U * 1024U);
         u64_to_decimal(mib, size_text, sizeof(size_text));
         append_text(size_line, sizeof(size_line), size_text);
         append_text(size_line, sizeof(size_line), " MiB  [");
         append_text(
             size_line,
             sizeof(size_line),
-            available
-                ? storage::device_registry::backend_name(entry.backend)
-                : "UNKNOWN");
+            storage::device_registry::backend_name(entry.backend));
         append_text(size_line, sizeof(size_line), "]");
         graphics::draw_text(x + 24, 276, size_line,
                             kMuted, kPanelRaised, 1U, true);
@@ -732,20 +731,29 @@ const storage::block::Device* choose_disk() {
                             kAccentBright, kPanelRaised, 1U, true);
         draw_footer("UP/DOWN: CHANGE DISK   ENTER: SELECT");
         terminal::println("installer: select target disk index:");
-        const auto event = wait_key();
+        terminal::write("installer: displayed target backend ");
+        terminal::println(storage::device_registry::backend_name(entry.backend));
+        const auto event = wait_key(&entry);
+        if (!event.pressed || !storage::device_registry::is_current_writable(entry, &selected)) {
+            target_changed = true;
+            continue;
+        }
+        // Another disk can be added or removed while this entry stays selected.
+        const size_t current_count = storage::device_registry::writable_device_count();
         if (event.key == drivers::keyboard::KeyCode::ArrowUp) {
-            selected = selected == 0U ? count - 1U : selected - 1U;
+            selected = selected == 0U ? current_count - 1U : selected - 1U;
         } else if (event.key == drivers::keyboard::KeyCode::ArrowDown ||
                    event.key == drivers::keyboard::KeyCode::Tab) {
-            selected = (selected + 1U) % count;
+            selected = (selected + 1U) % current_count;
         } else if (event.key == drivers::keyboard::KeyCode::Enter ||
                    event.key == drivers::keyboard::KeyCode::KeypadEnter) {
-            return available ? entry.device : nullptr;
+            *target = entry;
+            return true;
         }
     }
 }
 
-bool confirm_erase() {
+bool confirm_erase(const storage::device_registry::Entry& target) {
     char confirmation[16]{};
     size_t length = 0U;
     const char* error = nullptr;
@@ -755,7 +763,8 @@ bool confirm_erase() {
             "TYPE INSTALL TO ERASE THE SELECTED DISK",
             confirmation, false, error);
         terminal::println("installer: type INSTALL to confirm:");
-        const auto event = wait_key();
+        const auto event = wait_key(&target);
+        if (!event.pressed) return false;
         error = nullptr;
         if (event.key == drivers::keyboard::KeyCode::Escape) return false;
         if (event.key == drivers::keyboard::KeyCode::Backspace) {
@@ -774,6 +783,21 @@ bool confirm_erase() {
             confirmation[length] = '\0';
         }
     }
+}
+
+void start_live_session(const void* package_bytes, size_t package_size, bool try_selected) {
+    const fs::root_volume::Status live_status =
+        fs::root_volume::initialize_live_package(package_bytes, package_size);
+    if (live_status != fs::root_volume::Status::Ok) {
+        fail(fs::root_volume::status_message(live_status));
+    }
+    terminal::println("[TEST] live_package_root: PASS");
+    if (try_selected) {
+        terminal::println("[TEST] setup_try_mode: PASS");
+        return;
+    }
+    show_install_unavailable();
+    terminal::println("[TEST] setup_no_disk_recovery: PASS");
 }
 
 void draw_complete(const InstallProfile& profile) {
@@ -811,7 +835,7 @@ void run_interactive(
     }
 
     terminal::set_framebuffer_output(false);
-    terminal::println("[SETUP] KuroganeOS 3.3 dev media detected");
+    terminal::println("[SETUP] " KUROGANE_PRODUCT_STRING " media detected");
     terminal::write("[SETUP] package files: ");
     terminal::write_u64(payload.file_count);
     terminal::println();
@@ -830,18 +854,7 @@ void run_interactive(
     const bool target_disk_unavailable =
         storage::device_registry::writable_device_count() == 0U;
     if (try_selected || target_disk_unavailable) {
-        const fs::root_volume::Status live_status =
-            fs::root_volume::initialize_live_package(package_bytes, package_size);
-        if (live_status != fs::root_volume::Status::Ok) {
-            fail(fs::root_volume::status_message(live_status));
-        }
-        terminal::println("[TEST] live_package_root: PASS");
-        if (try_selected) {
-            terminal::println("[TEST] setup_try_mode: PASS");
-            return;
-        }
-        show_install_unavailable();
-        terminal::println("[TEST] setup_no_disk_recovery: PASS");
+        start_live_session(package_bytes, package_size, try_selected);
         return;
     }
 
@@ -888,18 +901,27 @@ void run_interactive(
         }
     }
 
-    const storage::block::Device* target = nullptr;
+    storage::device_registry::Entry selection{};
+    bool target_changed = false;
     for (;;) {
-        terminal::println("installer: select target disk index:");
-        target = choose_disk();
-        if (target == nullptr) fail("SELECTED DISK DISAPPEARED");
-        if (confirm_erase()) {
+        if (!choose_disk(&selection, target_changed)) {
+            start_live_session(package_bytes, package_size, false);
+            return;
+        }
+        const bool confirmed = confirm_erase(selection);
+        target_changed = !storage::device_registry::is_current_writable(selection);
+        if (target_changed) {
+            terminal::println("installer: selected disk changed; discarded confirmation");
+        } else if (confirmed) {
             terminal::println("[TEST] installer_confirmation: PASS");
             break;
+        } else {
+            terminal::println("[TEST] installer_cancel_safe: PASS");
         }
-        terminal::println("[TEST] installer_cancel_safe: PASS");
     }
 
+    const storage::block::Device confirmed_disk = *selection.device;
+    const storage::block::Device* target = &confirmed_disk;
     draw_progress(1U, "PARTITIONING TARGET DISK");
     disk_layout::Layout layout{};
     const disk_layout::Status layout_status =

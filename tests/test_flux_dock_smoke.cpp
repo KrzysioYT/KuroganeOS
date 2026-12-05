@@ -30,9 +30,69 @@ void click(int x, int y) {
     event.type = input::EventType::MouseButtonUp; event.buttons = 0;
     assert(windowing::dispatch(event) == windowing::Status::Ok);
 }
+
+void check_desktop_shortcuts() {
+    using namespace windowing;
+    struct Screen { uint32_t width, height; };
+    const Screen screens[] = {{320, 200}, {320, 240}, {640, 480},
+                              {1024, 768}, {1920, 1080}};
+    const uint32_t styles[] = {KU_FLUX_STYLE_MODERN, KU_FLUX_STYLE_CLASSIC};
+    const uint32_t scales[] = {100, 125, 150, 200};
+    for (const auto style : styles) {
+        ui::g_host_style = style;
+        assert(initialize(1024, 768) == Status::Ok);
+        WindowId home;
+        assert(create_window(KU_FLUX_TITLE_HOME, 1, {120, 90, 600, 450},
+                             nullptr, receive, nullptr, &home) == Status::Ok);
+        assert(minimize(home) == Status::Ok);
+        bool pinned = false;
+        for (size_t app = 1; app < DOCK_PIN_COUNT; ++app)
+            assert(desktop_pin(app, DESKTOP_PIN_SET, true, &pinned) == Status::Ok && pinned);
+        uint32_t last = DOCK_PIN_COUNT - 1;
+        assert(desktop_dock_order(2, 7, &last) == Status::Ok);
+        for (const auto screen : screens) {
+            assert(set_screen_size(screen.width, screen.height) == Status::Ok);
+            int32_t previous_width = 0;
+            for (const auto scale : scales) {
+                ui::g_host_scale = scale;
+                const auto workspace = workspace_geometry();
+                const auto shortcuts = desktop_shortcuts(workspace);
+                ui::Rect previous{};
+                for (const auto app : g_dock_order) {
+                    const auto tile = shortcuts.bounds[app];
+                    assert(tile.width >= 24 && tile.height >= 24);
+                    assert(tile.x >= workspace.work_area.x && tile.y >= workspace.work_area.y);
+                    assert(tile.x + tile.width <= workspace.work_area.x + workspace.work_area.width);
+                    assert(tile.y + tile.height <= workspace.work_area.y + workspace.work_area.height);
+                    assert(tile.y + tile.height <= workspace.pulse_ribbon.y);
+                    if (previous.width != 0)
+                        assert(tile.x >= previous.x + previous.width ||
+                               (tile.x == previous.x && tile.y >= previous.y + previous.height));
+                    previous = tile;
+                    if (app == 0) {
+                        if (screen.width == 1920) assert(tile.width > previous_width);
+                        previous_width = tile.width;
+                        click(tile.x + tile.width / 2, tile.y + tile.height / 2);
+                        assert(focused_window() == home);
+                        assert(minimize(home) == Status::Ok);
+                    } else {
+                        command = 0;
+                        click(tile.x + tile.width / 2, tile.y + tile.height / 2);
+                        assert(command == kDockPins[app].command);
+                    }
+                }
+            }
+        }
+        assert(desktop_pin(1, DESKTOP_PIN_SET, false, &pinned) == Status::Ok && !pinned);
+        assert(desktop_shortcuts(workspace_geometry()).bounds[1].width == 0);
+    }
+    ui::g_host_style = KU_FLUX_STYLE_MODERN;
+    ui::g_host_scale = 100;
+}
 }
 int main() {
     using namespace windowing;
+    check_desktop_shortcuts();
     const int widths[] = {1024, 1280};
     for (int width : widths) {
         const int height = width == 1024 ? 768 : 800;

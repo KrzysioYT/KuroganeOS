@@ -1,4 +1,4 @@
-#include "uefi.h"
+#include "framebuffer.h"
 #include "../include/elf.h"
 #include "../../common/boot_protocol.h"
 #include "../../common/version.h"
@@ -606,54 +606,6 @@ static EFI_STATUS load_kernel(EFI_BOOT_SERVICES* services,
     return EFI_SUCCESS;
 }
 
-static BOOLEAN prepare_framebuffer(
-    EFI_GRAPHICS_OUTPUT_PROTOCOL* graphics,
-    KuroganeFramebuffer* output) {
-    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION* information;
-    UINT64 pitch;
-    UINT64 required;
-
-    if (!graphics || !graphics->Mode || !graphics->Mode->Info || !output ||
-        graphics->Mode->SizeOfInfo <
-            sizeof(EFI_GRAPHICS_OUTPUT_MODE_INFORMATION)) {
-        return FALSE;
-    }
-    information = graphics->Mode->Info;
-    if (information->HorizontalResolution == 0 ||
-        information->VerticalResolution == 0 ||
-        information->PixelsPerScanLine <
-            information->HorizontalResolution ||
-        information->PixelsPerScanLine > UINT32_MAX / 4) {
-        return FALSE;
-    }
-    pitch = (UINT64)information->PixelsPerScanLine * 4;
-    if (information->VerticalResolution > UINT64_MAX / pitch) {
-        return FALSE;
-    }
-    required = pitch * information->VerticalResolution;
-    if (graphics->Mode->FrameBufferBase == 0 ||
-        graphics->Mode->FrameBufferBase > UINT64_MAX - required ||
-        required > graphics->Mode->FrameBufferSize) {
-        return FALSE;
-    }
-
-    if (information->PixelFormat ==
-        PixelBlueGreenRedReserved8BitPerColor) {
-        output->pixel_format = KUROGANE_PIXEL_BGRX8;
-    } else if (information->PixelFormat ==
-               PixelRedGreenBlueReserved8BitPerColor) {
-        output->pixel_format = KUROGANE_PIXEL_RGBX8;
-    } else {
-        return FALSE;
-    }
-    output->base = (UINT32*)(UINTN)graphics->Mode->FrameBufferBase;
-    output->width = information->HorizontalResolution;
-    output->height = information->VerticalResolution;
-    output->pitch = (UINT32)pitch;
-    output->bpp = 32;
-    return TRUE;
-}
-
 static UINT32 normalize_memory_type(UINT32 type) {
     switch ((EFI_MEMORY_TYPE)type) {
     case EfiConventionalMemory:
@@ -907,7 +859,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle,
         '\\', 'i', 'n', 's', 't', 'a', 'l', 'l', '.', 'p', 'k', 'g', 0
     };
     EFI_BOOT_SERVICES* services;
-    EFI_GRAPHICS_OUTPUT_PROTOCOL* graphics = NULL;
+    KuroganeFramebuffer framebuffer = {0};
     KuroganeBootInfo* boot_info = NULL;
     VOID* kernel_file = NULL;
     UINTN kernel_file_size = 0;
@@ -928,18 +880,12 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle,
         (const CHAR16*)L"KuroganeOS loader " KUROGANE_VERSION_WIDE L"\r\n");
     boot_flags = request_boot_flags(system_table);
 
-    status = services->HandleProtocol(
-        system_table->ConsoleOutHandle,
-        &EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID,
-        (VOID**)&graphics);
-    if (EFI_ERROR(status) || !graphics) {
-        graphics = NULL;
-        status = services->LocateProtocol(
-            &EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, NULL, (VOID**)&graphics);
-    }
-    if (EFI_ERROR(status) || !graphics) {
-        console_write(system_table, (const CHAR16*)L"ERROR: GOP unavailable\r\n");
-        return EFI_ERROR(status) ? status : EFI_NOT_FOUND;
+    status = select_active_framebuffer(system_table, &framebuffer);
+    if (EFI_ERROR(status)) {
+        console_write(system_table, status == EFI_UNSUPPORTED
+            ? (const CHAR16*)L"ERROR: unsupported framebuffer\r\n"
+            : (const CHAR16*)L"ERROR: GOP unavailable\r\n");
+        return status;
     }
 
     status = load_file(
@@ -951,25 +897,27 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle,
         return status;
     }
 
-    status = load_file(
-        services, image_handle, installer_path, &installation_package,
-        &installation_package_size, &installation_package_pages);
-    if (!EFI_ERROR(status)) {
-        if (installation_package_size > 16U * 1024U * 1024U) {
-            services->FreePages(
-                (EFI_PHYSICAL_ADDRESS)(UINTN)installation_package,
-                installation_package_pages);
+    if ((boot_flags & KUROGANE_BOOT_RECOVERY_FLAGS) == 0) {
+        status = load_file(
+            services, image_handle, installer_path, &installation_package,
+            &installation_package_size, &installation_package_pages);
+        if (!EFI_ERROR(status)) {
+            if (installation_package_size > 16U * 1024U * 1024U) {
+                services->FreePages(
+                    (EFI_PHYSICAL_ADDRESS)(UINTN)installation_package,
+                    installation_package_pages);
+                console_write(system_table,
+                              (const CHAR16*)L"ERROR: install.pkg too large\r\n");
+                return EFI_LOAD_ERROR;
+            }
+            boot_flags = KUROGANE_BOOT_FLAG_INSTALLER;
             console_write(system_table,
-                          (const CHAR16*)L"ERROR: install.pkg too large\r\n");
-            return EFI_LOAD_ERROR;
+                          (const CHAR16*)L"Installer package loaded\r\n");
+        } else if (status != EFI_NOT_FOUND) {
+            console_write(system_table,
+                          (const CHAR16*)L"ERROR: cannot load install.pkg\r\n");
+            return status;
         }
-        boot_flags = KUROGANE_BOOT_FLAG_INSTALLER;
-        console_write(system_table,
-                      (const CHAR16*)L"Installer package loaded\r\n");
-    } else if (status != EFI_NOT_FOUND) {
-        console_write(system_table,
-                      (const CHAR16*)L"ERROR: cannot load install.pkg\r\n");
-        return status;
     }
     status = load_kernel(
         services, kernel_file, kernel_file_size, &kernel);
@@ -987,12 +935,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle,
         return status;
     }
     memset(boot_info, 0, sizeof(*boot_info));
-    if (!prepare_framebuffer(graphics, &boot_info->framebuffer)) {
-        console_write(system_table,
-                      (const CHAR16*)L"ERROR: unsupported framebuffer\r\n");
-        return EFI_UNSUPPORTED;
-    }
-
+    boot_info->framebuffer = framebuffer;
     boot_info->magic = KUROGANE_BOOT_MAGIC;
     boot_info->version = KUROGANE_BOOT_PROTOCOL_VERSION;
     boot_info->size = sizeof(*boot_info);

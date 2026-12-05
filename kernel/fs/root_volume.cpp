@@ -22,6 +22,7 @@ bool g_attempted = false;
 Status g_status = Status::InvalidArgument;
 bool g_mounted = false;
 bool g_live_media = false;
+storage::block::Device g_root_disk{};
 storage::partition::Device g_partition{};
 fat32::FileSystem g_fat32{};
 fat32_vfs::Adapter g_adapter{};
@@ -185,8 +186,10 @@ Status initialize(
         return fail(Status::InvalidPartitionRange);
     }
     const uint64_t sectors = root->last_lba - root->first_lba + 1U;
+    // Keep the attachment selected at mount, even if its registry slot is reused.
+    g_root_disk = *disk;
     if (storage::partition::initialize(
-            &g_partition, disk, root->first_lba, sectors) !=
+            &g_partition, &g_root_disk, root->first_lba, sectors) !=
         storage::block::Status::Ok) {
         return fail(Status::PartitionInitializationFailed);
     }

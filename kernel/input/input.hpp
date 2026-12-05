@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../drivers/core/device_manager.hpp"
 #include "../drivers/keyboard.hpp"
 #include "../drivers/mouse_protocol.hpp"
 
@@ -55,11 +56,17 @@ size_t pump();
 bool submit_key(const drivers::keyboard::KeyEvent& event);
 // Serialized polling context. On false, queue and pointer/button state are
 // unchanged; callers retaining the sample can retry without duplicate events.
-bool submit_mouse(const drivers::mouse::Sample& sample);
+// Registered devices own distinct button states; the compatibility backend
+// uses the one slot outside the Device Model's ID range.
+constexpr drivers::device::DeviceId LEGACY_POINTER = drivers::device::MAXIMUM_DEVICES;
+bool submit_mouse(const drivers::mouse::Sample& sample,
+                  drivers::device::DeviceId source = LEGACY_POINTER);
 // Transport-neutral absolute pointer path for USB tablets and future
 // touch/pen backends. Logical device coordinates are scaled to the current
 // framebuffer bounds before the event batch is published atomically.
-bool submit_absolute_pointer(const AbsolutePointerSample& sample);
+bool submit_absolute_pointer(const AbsolutePointerSample& sample,
+                             drivers::device::DeviceId source = LEGACY_POINTER);
+bool release_pointer(drivers::device::DeviceId source);
 bool try_read(Event* out_event);
 size_t pending_events();
 uint64_t dropped_events();

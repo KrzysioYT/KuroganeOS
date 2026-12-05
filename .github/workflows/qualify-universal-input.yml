@@ -10,6 +10,8 @@ on:
       - 'kernel/drivers/usb/**'
       - 'kernel/drivers/mouse*'
       - 'scripts/smoke-uefi-iso-qemu.sh'
+      - 'scripts/qualification/usb-hotplug-qmp.py'
+      - 'scripts/qualification/flux-lifecycle-qmp.py'
       - 'scripts/run-host-tests.sh'
       - 'tests/test_input.cpp'
       - 'tests/test_usb_hid_report.cpp'
@@ -23,11 +25,14 @@ on:
       - 'kernel/drivers/usb/**'
       - 'kernel/drivers/mouse*'
       - 'scripts/smoke-uefi-iso-qemu.sh'
+      - 'scripts/qualification/usb-hotplug-qmp.py'
+      - 'scripts/qualification/flux-lifecycle-qmp.py'
       - 'scripts/run-host-tests.sh'
       - 'tests/test_input.cpp'
       - 'tests/test_usb_hid_report.cpp'
       - 'tests/test_usb_protocol.cpp'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -43,6 +48,11 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           submodules: recursive
+
+      - name: Verify exact checkout SHA
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
 
       - name: Verify source hygiene
         shell: bash
@@ -90,10 +100,84 @@ jobs:
           ! grep -Eq 'PANIC_BEGIN|FATAL ERROR|usb_hid_.*: FAIL|xhci_.*: FAIL' \
             build/tests/universal-input-tablet/serial.log
 
+      - name: Log in with the surviving USB keyboard after removing either root port
+        shell: bash
+        run: |
+          set -euo pipefail
+          iso="dist/KuroganeOS-$(bash scripts/read-version.sh)-x86_64.iso"
+          mkdir -p build/tests/universal-input-keyboards
+          sha256sum "$iso" > build/tests/universal-input-keyboards/iso-sha256.txt
+          git rev-parse HEAD > build/tests/universal-input-keyboards/source-sha.txt
+          for removed in first second; do
+            retired='HID device disconnected; slot retired'
+            if [[ "$removed" == second ]]; then
+              retired='companion HID disconnected; slot retired'
+            fi
+            evidence="build/tests/universal-input-keyboards/$removed"
+            bash scripts/smoke-uefi-iso-qemu.sh "$iso" --smp 4 --nic none \
+              --log-dir "$evidence" --timeout 150 \
+              --usb-keyboard-failover '[TEST] live_login_profile: PASS' "$removed" \
+              --send-key-after-marker 'installer: select setup mode:' ret \
+              --send-key-after-marker-count "$retired" 1 ret \
+              --require-marker-count '[TEST] xhci_keyboard_enumeration: PASS' 2 \
+              --require-marker '[TEST] usb_hid_keyboard_input: PASS' \
+              --require-marker "$retired" --require-marker '[TEST] red_flux_login_to_desktop: PASS' \
+              --require-marker '[SESSION] flux_home_first_frame: PASS'
+            if grep -Eq 'PANIC_BEGIN|FATAL ERROR|xhci_.*: FAIL|usb_hid_.*: FAIL' "$evidence/serial.log"; then exit 1; fi
+          done
+          # Each device reports its first key once. Removing the active
+          # keyboard must make the other deliver a key in at least one boot.
+          first_log=build/tests/universal-input-keyboards/first/serial.log
+          second_log=build/tests/universal-input-keyboards/second/serial.log
+          marker='[TEST] usb_hid_keyboard_input: PASS'
+          if [[ $(grep -Fc "$marker" "$first_log") -lt 2 && $(grep -Fc "$marker" "$second_log") -lt 2 ]]; then
+            echo "Both keyboard sources must deliver a real key during failover" >&2
+            exit 1
+          fi
+
+      - name: Open Settings and Files using shortcuts split across two USB keyboards
+        shell: bash
+        run: |
+          set -euo pipefail
+          iso="dist/KuroganeOS-$(bash scripts/read-version.sh)-x86_64.iso"
+          evidence=build/tests/universal-input-keyboards/chords
+          bash scripts/smoke-uefi-iso-qemu.sh "$iso" --smp 4 --nic none \
+            --usb-keyboard-split-chords --log-dir "$evidence" --timeout 150 \
+            --require-marker-count '[TEST] usb_hid_keyboard_input: PASS' 2 \
+            --require-marker '[TEST] flux_settings_keyboard_ready: PASS' \
+            --require-marker '[TEST] flux_files_readdir: PASS'
+          test -s "$evidence/keyboard-chords.json"
+
+      - name: Drag a live Terminal with two USB pointers and unplug a button owner
+        shell: bash
+        run: |
+          set -euo pipefail
+          iso="dist/KuroganeOS-$(bash scripts/read-version.sh)-x86_64.iso"
+          evidence=build/tests/universal-input-pointer-pair
+          mkdir -p "$evidence"
+          git rev-parse HEAD > "$evidence/source-sha.txt"
+          sha256sum "$iso" > "$evidence/iso-sha256.txt"
+          bash scripts/smoke-uefi-iso-qemu.sh "$iso" --smp 4 --nic none \
+            --usb-pointer-pair --log-dir "$evidence" --timeout 150 \
+            --require-marker-count '[TEST] xhci_report_pointer_enumeration: PASS' 2 \
+            --require-marker-count '[TEST] usb_hid_report_pointer_input: PASS' 2 \
+            --require-marker 'HID device disconnected; slot retired'
+          test -s "$evidence/pointer-drags.json"
+
+      - name: Record source and tested release image identity
+        run: |
+          set -euo pipefail
+          test -s build/images/KuroganeOS-linux.img
+          mkdir -p build/tests/universal-input-tablet
+          { git rev-parse HEAD; sha256sum build/images/KuroganeOS-linux.img; } > build/tests/universal-input-tablet/candidate-identity.txt
+
       - name: Retain Universal Input logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: universal-input-${{ github.event.pull_request.head.sha || github.sha }}
-          path: build/tests/universal-input-tablet
+          path: |
+            build/tests/universal-input-tablet
+            build/tests/universal-input-keyboards
+            build/tests/universal-input-pointer-pair
           if-no-files-found: warn

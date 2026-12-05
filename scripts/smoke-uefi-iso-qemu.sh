@@ -3,7 +3,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/qualification/network-smoke-state.sh"
 
 usage() {
-    echo "usage: ./scripts/smoke-uefi-iso-qemu.sh MEDIA [--disk] [--persistent-disk] [--flux-lifecycle] [--flux-settings-write] [--flux-dock-order] [--flux-geometry-verify X,Y,W,H] [--accel tcg|kvm] [--cpu-model MODEL] [--smp CPUS] [--timeout SECONDS] [--nic none|e1000|e1000e|pcnet|virtio] [--virtio-vectors 0..2048] [--log-dir DIR] [--audio none|ac97|hda|ac97-fallback] [--nvme|--nvme-legacy-tag|--nvme-4k] [--virtio-block] [--no-ps2] [--usb-controller] [--usb-keyboard] [--usb-mouse] [--usb-tablet] [--usb-storage|--usb-storage-legacy-tag|--usb-storage-large] [--usb-root-hub] [--usb-hub-storage] [--usb-hub-two-storage] [--usb-hub-power] [--usb-hub-unsupported] [--usb-hotplug] [--usb-late-attach] [--require-network] [--require-tls] [--send-key-after-marker TEXT KEY] [--send-key-after-marker-count TEXT COUNT KEY ...] [--click-after-marker TEXT X Y ...] [--click-after-marker-count TEXT COUNT X Y ...] [--wheel-after-marker TEXT X Y up|down ...] [--screendump-after-marker TEXT OUTPUT.ppm] [--require-marker TEXT ...] [--require-marker-count TEXT COUNT ...]" >&2
+    echo "usage: ./scripts/smoke-uefi-iso-qemu.sh MEDIA [--disk] [--persistent-disk] [--flux-lifecycle] [--flux-settings-write] [--flux-dock-order] [--flux-geometry-verify X,Y,W,H] [--accel tcg|kvm] [--cpu-model MODEL] [--smp CPUS] [--timeout SECONDS] [--nic none|e1000|e1000e|pcnet|virtio] [--virtio-vectors 0..2048] [--log-dir DIR] [--audio none|ac97|hda|ac97-fallback] [--dual-display] [--nvme|--nvme-legacy-tag|--nvme-4k] [--virtio-block] [--no-ps2] [--usb-controller] [--usb-keyboard] [--usb-keyboard-failover MARKER first|second] [--usb-keyboard-split-chords] [--usb-pointer-pair] [--usb-mouse] [--usb-tablet] [--usb-storage|--usb-storage-legacy-tag|--usb-storage-large] [--usb-root-hub] [--usb-hub-storage] [--usb-hub-two-storage] [--usb-hub-power] [--usb-hub-unsupported] [--usb-hotplug] [--usb-late-attach] [--require-network] [--require-tls] [--send-key-after-marker TEXT KEY] [--send-key-after-marker-count TEXT COUNT KEY ...] [--click-after-marker TEXT X Y ...] [--click-after-marker-count TEXT COUNT X Y ...] [--wheel-after-marker TEXT X Y up|down ...] [--screendump-after-marker TEXT OUTPUT.ppm] [--screendump-display-after-marker TEXT DEVICE OUTPUT.ppm] [--require-marker TEXT ...] [--require-marker-count TEXT COUNT ...]" >&2
     exit 2
 }
 
@@ -18,10 +18,14 @@ nic_model="none"
 virtio_vectors=""
 log_dir=""
 audio_model="none"
+dual_display=false
 nvme_fixture=""
 virtio_block=false
 no_ps2=false
 usb_keyboard=false
+split_profile=""
+remove_keyboard_marker=""
+remove_keyboard_port=""
 usb_mouse=false
 usb_tablet=false
 usb_storage=false
@@ -67,6 +71,7 @@ wheel_direction=()
 wheel_sent=()
 screendump_markers=()
 screendump_paths=()
+screendump_devices=()
 screendump_sent=()
 require_markers=()
 require_marker_count_markers=()
@@ -83,6 +88,7 @@ while (($#)); do
         --virtio-vectors) [[ $# -ge 2 && -n "$2" ]] || usage; virtio_vectors="$2"; shift 2 ;;
         --log-dir) [[ $# -ge 2 && -n "$2" ]] || usage; log_dir="$2"; shift 2 ;;
         --audio) [[ $# -ge 2 ]] || usage; audio_model="$2"; shift 2 ;;
+        --dual-display) dual_display=true; shift ;;
         --nvme) nvme_fixture=scratch; shift ;;
         --nvme-legacy-tag) nvme_fixture=legacy-tag; shift ;;
         --nvme-4k) nvme_fixture=4k; shift ;;
@@ -90,6 +96,18 @@ while (($#)); do
         --no-ps2) no_ps2=true; shift ;;
         --usb-controller) usb_controller=true; shift ;;
         --usb-keyboard) usb_controller=true; usb_keyboard=true; shift ;;
+        --usb-keyboard-split-chords)
+            [[ -z "$split_profile" ]] || usage
+            usb_controller=true; usb_keyboard=true; no_ps2=true; dual_display=true
+            split_profile=--split-keyboards; shift ;;
+        --usb-pointer-pair)
+            [[ -z "$split_profile" ]] || usage
+            usb_controller=true; usb_tablet=true; dual_display=true
+            split_profile=--split-pointers; shift ;;
+        --usb-keyboard-failover)
+            [[ $# -ge 3 && -n "$2" && "$3" =~ ^(first|second)$ ]] || usage
+            usb_controller=true; usb_keyboard=true; no_ps2=true
+            remove_keyboard_marker="$2"; remove_keyboard_port="$3"; shift 3 ;;
         --usb-mouse) usb_controller=true; usb_mouse=true; shift ;;
         --usb-tablet) usb_controller=true; usb_tablet=true; shift ;;
         --usb-storage) usb_controller=true; usb_storage=true; shift ;;
@@ -153,9 +171,17 @@ while (($#)); do
             wheel_sent+=(false)
             shift 5
             ;;
-        --screendump-after-marker)
-            [[ $# -ge 3 && -n "$2" && -n "$3" && "$3" == *.ppm ]] || usage
+        --screendump-after-marker|--screendump-display-after-marker)
+            [[ $# -ge 3 && -n "$2" ]] || usage
             screendump_markers+=("$2")
+            if [[ "$1" == --screendump-display-after-marker ]]; then
+                [[ $# -ge 4 && -n "$3" ]] || usage
+                screendump_devices+=("$3")
+                shift
+            else
+                screendump_devices+=("")
+            fi
+            [[ "$3" == *.ppm ]] || usage
             screendump_paths+=("$3")
             screendump_sent+=(false)
             shift 3
@@ -173,6 +199,15 @@ while (($#)); do
     esac
 done
 [[ -n "$media" ]] || usage
+if [[ -n "$split_profile" ]]; then
+    [[ "$media_kind" == iso && -z "$remove_keyboard_port" ]] || usage
+    require_markers+=('[SESSION] flux_home_first_frame: PASS')
+fi
+if [[ "$split_profile" == --split-pointers ]] && {
+    $no_ps2 || $usb_keyboard || $usb_hotplug || $usb_root_hub || $usb_mouse; }; then
+    echo "The pointer-pair profile requires a PS/2 keyboard and two USB tablet ports." >&2
+    exit 2
+fi
 if $flux_settings_write && { ! $flux_lifecycle || [[ "$media_kind" != disk ]]; }; then
     echo "--flux-settings-write requires --flux-lifecycle --disk and a writable root" >&2
     exit 2
@@ -357,23 +392,23 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-marker_occurrences() {
-    local marker="$1"
-    local count
-    count="$(grep -F -c -- "$marker" "$serial" 2>/dev/null || true)"
-    printf '%s\n' "${count:-0}"
-}
+source "$(dirname "${BASH_SOURCE[0]}")/qualification/qemu-input-actions.sh"
 
 capture_pending_screenshots() {
     local index marker
+    local -a device_arg
     for index in "${!screendump_markers[@]}"; do
         if [[ "${screendump_sent[$index]}" == true ]]; then
             continue
         fi
         marker="${screendump_markers[$index]}"
         if grep -Fq "$marker" "$serial"; then
+            device_arg=()
+            if [[ -n "${screendump_devices[$index]}" ]]; then
+                device_arg=("${screendump_devices[$index]}")
+            fi
             python3 "$(dirname "${BASH_SOURCE[0]}")/qualification/qmp-screendump.py" \
-                "$qmp" "${screendump_paths[$index]}"
+                "$qmp" "${screendump_paths[$index]}" "${device_arg[@]}"
             screendump_sent[$index]=true
             echo "[uefi-qemu] captured frame after marker: $marker"
         fi
@@ -902,9 +937,26 @@ PY
     )
 fi
 
+display_args=()
+if $dual_display; then
+    display_args=(-vga none -device VGA,id=screen1 -device secondary-vga,id=screen2)
+fi
 usb_args=()
 usb_keyboard_port=""
+second_keyboard_port=",port=2"
 usb_mouse_port=""
+if [[ -n "$remove_keyboard_port" || "$split_profile" == --split-keyboards ]]; then
+    if $usb_root_hub || $usb_hotplug; then
+        echo "The keyboard pair needs both root ports and its own input sequence." >&2
+        exit 2
+    fi
+    usb_keyboard_port=",port=1"
+fi
+if [[ "$split_profile" == --split-keyboards ]]; then
+    [[ -z "$remove_keyboard_port" ]] || usage
+    usb_keyboard_port+=",display=screen1"
+    second_keyboard_port+=",display=screen2"
+fi
 if $usb_controller; then
     usb_args=(-device qemu-xhci,id=kurogane_xhci)
 fi
@@ -930,6 +982,9 @@ if $usb_keyboard; then
         -device "usb-kbd,bus=kurogane_xhci.0,id=kurogane_usb_keyboard$usb_keyboard_port"
     )
 fi
+if [[ -n "$remove_keyboard_port" || "$split_profile" == --split-keyboards ]]; then
+    usb_args+=(-device "usb-kbd,bus=kurogane_xhci.0,id=kurogane_usb_keyboard_second$second_keyboard_port")
+fi
 if $usb_mouse; then
     # The smoke helper selects this exact QEMU USB mouse before generating
     # pointer input, so the guest marker cannot be satisfied by the PS/2 path.
@@ -940,9 +995,12 @@ fi
 if $usb_tablet; then
     # Absolute HID report-protocol device. This deliberately does not satisfy
     # the boot-mouse interface matcher.
-    usb_args+=(
-        -device usb-tablet,bus=kurogane_xhci.0,id=kurogane_usb_tablet
-    )
+    if [[ "$split_profile" == --split-pointers ]]; then
+        usb_args+=(-device usb-tablet,bus=kurogane_xhci.0,id=kurogane_usb_tablet,port=1,display=screen1
+                   -device usb-tablet,bus=kurogane_xhci.0,id=kurogane_usb_tablet_second,port=2,display=screen2)
+    else
+        usb_args+=(-device usb-tablet,bus=kurogane_xhci.0,id=kurogane_usb_tablet)
+    fi
 fi
 if $usb_hub_unsupported; then
     usb_args+=(
@@ -1065,6 +1123,7 @@ qemu-system-x86_64 \
     -qmp "unix:$qmp,server=on,wait=off" \
     -display none \
     "${network_args[@]}" \
+    "${display_args[@]}" \
     "${audio_args[@]}" \
     "${nvme_args[@]}" \
     "${virtio_block_args[@]}" \
@@ -1087,6 +1146,19 @@ deadline=$((SECONDS + timeout_seconds))
 while ((SECONDS < deadline)); do
     if [[ -f "$serial" ]]; then
         capture_pending_screenshots
+        if [[ -n "$split_profile" ]] && grep -Fq 'installer: select setup mode:' "$serial"; then
+            python3 "$(dirname "${BASH_SOURCE[0]}")/qualification/flux-lifecycle-qmp.py" \
+                --qmp "$qmp" --serial "$serial" --output "${log_dir:-$tmp}" \
+                --timeout "$((deadline - SECONDS))" "$split_profile"
+            split_profile=""
+        fi
+        if [[ -n "$remove_keyboard_marker" ]] && grep -Fq "$remove_keyboard_marker" "$serial"; then
+            usb_id=kurogane_usb_keyboard
+            if [[ "$remove_keyboard_port" == second ]]; then usb_id=kurogane_usb_keyboard_second; fi
+            python3 "$(dirname "${BASH_SOURCE[0]}")/qualification/usb-hotplug-qmp.py" \
+                "$qmp" remove --device-id "$usb_id"
+            remove_keyboard_marker=""
+        fi
         if $usb_hotplug; then
             usb_action=""
             case "$usb_hotplug_phase" in
@@ -1122,59 +1194,7 @@ while ((SECONDS < deadline)); do
                 python3 "$(dirname "${BASH_SOURCE[0]}")/qualification/usb-hotplug-qmp.py" "$qmp" "$usb_action"
             fi
         fi
-        if [[ -n "$send_key_after_marker" && "$send_key_sent" == false ]] &&
-           grep -Fq "$send_key_after_marker" "$serial"; then
-            send_qemu_key "$send_key_name"
-            send_key_sent=true
-            echo "[uefi-qemu] sent key '$send_key_name' after marker: $send_key_after_marker"
-        fi
-        for index in "${!send_key_count_markers[@]}"; do
-            if [[ "${send_key_count_sent[$index]}" == true ]]; then
-                continue
-            fi
-            marker="${send_key_count_markers[$index]}"
-            target="${send_key_count_targets[$index]}"
-            if (( $(marker_occurrences "$marker") >= target )); then
-                key="${send_key_count_names[$index]}"
-                send_qemu_key "$key"
-                send_key_count_sent[$index]=true
-                echo "[uefi-qemu] sent key '$key' after marker occurrence $target: $marker"
-            fi
-        done
-        for index in "${!click_markers[@]}"; do
-            if [[ "${click_sent[$index]}" == true ]]; then
-                continue
-            fi
-            marker="${click_markers[$index]}"
-            if grep -Fq "$marker" "$serial"; then
-                send_qemu_click "${click_x[$index]}" "${click_y[$index]}"
-                click_sent[$index]=true
-                echo "[uefi-qemu] clicked ${click_x[$index]},${click_y[$index]} after marker: $marker"
-            fi
-        done
-        for index in "${!click_count_markers[@]}"; do
-            if [[ "${click_count_sent[$index]}" == true ]]; then
-                continue
-            fi
-            marker="${click_count_markers[$index]}"
-            target="${click_count_targets[$index]}"
-            if (( $(marker_occurrences "$marker") >= target )); then
-                send_qemu_click "${click_count_x[$index]}" "${click_count_y[$index]}"
-                click_count_sent[$index]=true
-                echo "[uefi-qemu] clicked ${click_count_x[$index]},${click_count_y[$index]} after marker occurrence $target: $marker"
-            fi
-        done
-        for index in "${!wheel_markers[@]}"; do
-            if [[ "${wheel_sent[$index]}" == true ]]; then
-                continue
-            fi
-            marker="${wheel_markers[$index]}"
-            if grep -Fq "$marker" "$serial"; then
-                send_qemu_wheel "${wheel_x[$index]}" "${wheel_y[$index]}" "${wheel_direction[$index]}"
-                wheel_sent[$index]=true
-                echo "[uefi-qemu] wheel ${wheel_direction[$index]} at ${wheel_x[$index]},${wheel_y[$index]} after marker: $marker"
-            fi
-        done
+        dispatch_input_actions
         capture_pending_screenshots
         all_markers_ready=true
         if $flux_lifecycle && ! $flux_lifecycle_done && grep -Fq '[SESSION] flux_home_first_frame: PASS' "$serial"; then

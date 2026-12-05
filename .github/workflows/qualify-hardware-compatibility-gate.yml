@@ -6,6 +6,8 @@ on:
       - gpt/road-to-15-consolidation
     paths:
       - '.github/workflows/qualify-hardware-compatibility-gate.yml'
+      - 'boot/efi/**'
+      - 'common/boot_protocol.h'
       - 'kernel/hardware/**'
       - 'kernel/arch/x86_64/**'
       - 'kernel/drivers/**'
@@ -21,6 +23,8 @@ on:
       - gpt/road-to-15-consolidation
     paths:
       - '.github/workflows/qualify-hardware-compatibility-gate.yml'
+      - 'boot/efi/**'
+      - 'common/boot_protocol.h'
       - 'kernel/hardware/**'
       - 'kernel/arch/x86_64/**'
       - 'kernel/drivers/**'
@@ -31,6 +35,7 @@ on:
       - 'scripts/smoke-uefi-iso-qemu.sh'
       - 'scripts/run-host-tests.sh'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -46,6 +51,11 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           submodules: recursive
+
+      - name: Verify exact checkout SHA
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
 
       - name: Verify portability contracts
         shell: bash
@@ -85,6 +95,42 @@ jobs:
           bash ./scripts/smoke-uefi-iso-qemu.sh             build/images/KuroganeOS-linux.img --disk --smp 4             --usb-keyboard --usb-mouse --nvme             --nic e1000 --require-network --audio hda             --log-dir build/tests/compat-tier3 --timeout 210             --send-key-after-marker '[TEST] red_flux_login_surface: PASS' f12             --click-after-marker '[TEST] red_flux_login_surface: PASS' 320 240             --require-marker '[TEST] generic_storage_registry: PASS'             --require-marker '[TEST] hda_pcm_dma: PASS'             --require-marker '[TEST] dhcp_lease: PASS'             --require-marker '[TEST] network_gateway_icmp: PASS'             --require-marker '[TEST] smp_ap_startup: PASS'             --require-marker '[TEST] hardware_compatibility_tier: PASS (TIER 3 EXTENDED)'             --require-marker '[TEST] red_flux_login_surface: PASS'
           ! grep -Eq 'PANIC_BEGIN|FATAL ERROR|hardware_compatibility_tier: FAIL|hda_.*: FAIL|smp_.*: FAIL'             build/tests/compat-tier3/serial.log
 
+          grep -Fq '[TEST] smp_ring3_execution: PASS' build/tests/compat-tier3/serial.log
+
+      - name: Reach an interactive recovery shell from the installation ISO
+        shell: bash
+        run: |
+          set -euo pipefail
+          iso="dist/KuroganeOS-$(bash scripts/read-version.sh)-x86_64.iso"
+          mkdir -p build/tests/compat-recovery
+          sha256sum "$iso" > build/tests/compat-recovery/iso-sha256.txt
+          git rev-parse HEAD > build/tests/compat-recovery/source-sha.txt
+          for key in f8 x; do
+            banner='SAFE MODE: minimal drivers and diagnostic shell'
+            if [[ "$key" == x ]]; then banner='DIAGNOSTICS MODE: limited init and diagnostic shell'; fi
+            log_dir="build/tests/compat-recovery/$key"
+            bash scripts/smoke-uefi-iso-qemu.sh "$iso" --smp 4 --nic e1000 \
+              --log-dir "$log_dir" --timeout 120 \
+              --send-key-after-marker 'Press S or F8 for Safe Mode' "$key" \
+              --send-key-after-marker-count 'kurogane:/ $ ' 1 ret \
+              --require-marker "$banner" --require-marker 'PCI devices: 0' \
+              --require-marker '[TEST] network_loopback: SKIP' \
+              --require-marker '[TEST] smp_scheduler: PASS' \
+              --require-marker '[TEST] smp_ring3_execution: SKIP (recovery without userspace)' \
+              --require-marker '[TEST] smp_cross_cpu_work: PASS' \
+              --require-marker-count 'kurogane:/ $ ' 2
+            if grep -Eq 'Installer package loaded|installer: select setup mode:|PANIC_BEGIN|FATAL ERROR|ALL_REQUIRED_TESTS_PASSED: FAIL' "$log_dir/serial.log"; then
+              exit 1
+            fi
+          done
+
+      - name: Record source and tested release image identity
+        run: |
+          set -euo pipefail
+          test -s build/images/KuroganeOS-linux.img
+          mkdir -p build/tests/compat-tier1
+          { git rev-parse HEAD; sha256sum build/images/KuroganeOS-linux.img; } > build/tests/compat-tier1/candidate-identity.txt
+
       - name: Retain compatibility evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -93,4 +139,5 @@ jobs:
           path: |
             build/tests/compat-tier1
             build/tests/compat-tier3
+            build/tests/compat-recovery
           if-no-files-found: warn

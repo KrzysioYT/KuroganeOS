@@ -230,14 +230,12 @@ bool parse_boot_argument(void* argument, BootContext& context) {
     }
     context.framebuffer = boot_info->framebuffer;
     context.boot_info = boot_info;
-    context.safe_mode =
-        (flags & KUROGANE_BOOT_FLAG_SAFE_MODE) != 0 ||
-        (flags & KUROGANE_BOOT_FLAG_DIAGNOSTICS) != 0;
+    context.safe_mode = (flags & KUROGANE_BOOT_RECOVERY_FLAGS) != 0;
     context.force_desktop =
         (flags & KUROGANE_BOOT_FLAG_FORCE_DESKTOP) != 0;
     context.diagnostics =
         (flags & KUROGANE_BOOT_FLAG_DIAGNOSTICS) != 0;
-    context.installer = installer;
+    context.installer = installer && !context.safe_mode;
     return true;
 }
 
@@ -2458,14 +2456,19 @@ extern "C" KUROGANE_SYSV_ABI void kmain(void* boot_argument) {
                     "Scheduler 2.0 did not execute affinity-bound threads on every CPU");
             }
             terminal::println("[TEST] smp_scheduler: PASS");
-            if (!run_multicore_ring3_probe(
-                    arch::x86_64::smp::online_cpu_count())) {
-                terminal::println("[TEST] smp_ring3_execution: FAIL");
-                boot_failure(
-                    "SMP",
-                    "Ring-3 process did not execute and return cleanly on every AP");
+            if (context.safe_mode) {
+                // Recovery runs the kernel shell without mounting /apps/hello.
+                terminal::println("[TEST] smp_ring3_execution: SKIP (recovery without userspace)");
+            } else {
+                if (!run_multicore_ring3_probe(
+                        arch::x86_64::smp::online_cpu_count())) {
+                    terminal::println("[TEST] smp_ring3_execution: FAIL");
+                    boot_failure(
+                        "SMP",
+                        "Ring-3 process did not execute and return cleanly on every AP");
+                }
+                terminal::println("[TEST] smp_ring3_execution: PASS");
             }
-            terminal::println("[TEST] smp_ring3_execution: PASS");
             if (!arch::x86_64::smp::qualify_parallel_dispatch()) {
                 terminal::println("[TEST] smp_cross_cpu_work: FAIL");
                 boot_failure("SMP", "parallel CPU work dispatch failed");

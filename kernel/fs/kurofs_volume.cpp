@@ -9,6 +9,7 @@ namespace {
 Status g_status = Status::InvalidArgument;
 kurofs::Status g_kurofs_detail = kurofs::Status::Ok;
 vfs::Status g_vfs_detail = vfs::Status::Ok;
+storage::block::Device g_disk{};
 kurofs::FileSystem g_filesystem{};
 kurofs_vfs::Adapter g_adapter{};
 vfs::FileSystem g_backend{};
@@ -32,7 +33,8 @@ Status mount(const storage::block::Device* device) {
     g_adapter = {};
     g_backend = {};
     g_mount = {};
-    g_kurofs_detail = kurofs::mount(&g_filesystem, device);
+    g_disk = *device;
+    g_kurofs_detail = kurofs::mount(&g_filesystem, &g_disk);
     if (g_kurofs_detail != kurofs::Status::Ok) {
         g_status = Status::KurofsMountFailed;
         return g_status;

@@ -31,6 +31,10 @@ echo "[host-tests] C compiler:   $HOST_CC"
 echo "[host-tests] C++ compiler: $HOST_CXX"
 echo "[host-tests] python:       $HOST_PYTHON"
 
+"$HOST_CC" "${HOST_ARCH_FLAGS[@]}" -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
+  tests/test_uefi_framebuffer.c -o "$OUT_DIR/test_uefi_framebuffer"
+"$OUT_DIR/test_uefi_framebuffer"
+
 "$HOST_CXX" "${HOST_ARCH_FLAGS[@]}" -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror \
   tests/test_keyboard_lifecycle.cpp -o "$OUT_DIR/test_keyboard_lifecycle"
 "$OUT_DIR/test_keyboard_lifecycle"
@@ -98,6 +102,7 @@ echo "[host-tests] python:       $HOST_PYTHON"
 RELEASE_VERSION="$(bash scripts/read-version.sh common/version.h)"
 grep -Fq "KuroganeOS $RELEASE_VERSION" dist/release-notes.txt
 bash tests/test_network_smoke_state.sh
+bash tests/test_qemu_input_actions.sh
 
 "$HOST_PYTHON" tests/test_mouse_first_apps.py
 "$HOST_PYTHON" tests/test_virtualbox_input_profile.py
@@ -483,6 +488,7 @@ python3 tests/test_usb_hotplug_qmp.py
 # retained ownership on failure, exact-once retry and child-slot rollback.
 "$HOST_CXX" "${HOST_ARCH_FLAGS[@]}" -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror \
   -ffunction-sections -fdata-sections tests/test_xhci_cleanup.cpp \
+  kernel/input/input.cpp \
   kernel/drivers/core/device_manager.cpp \
   kernel/storage/device_registry.cpp \
   "${HOST_LINK_FLAGS[@]}" -o "$OUT_DIR/test_xhci_cleanup"

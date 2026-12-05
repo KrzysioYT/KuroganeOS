@@ -26,8 +26,8 @@ def receive_object(stream, operation):
 
 
 def main():
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: qmp-screendump.py QMP_SOCKET OUTPUT.ppm")
+    if len(sys.argv) not in (3, 4):
+        raise SystemExit("usage: qmp-screendump.py QMP_SOCKET OUTPUT.ppm [DISPLAY_DEVICE]")
 
     qmp_path = sys.argv[1]
     output = pathlib.Path(sys.argv[2]).expanduser().resolve()
@@ -54,9 +54,12 @@ def main():
         if not greeting_line or "QMP" not in json.loads(greeting_line.decode("utf-8")):
             raise RuntimeError("QMP greeting is missing")
 
+        screenshot = {"filename": str(output)}
+        if len(sys.argv) == 4:
+            screenshot["device"] = sys.argv[3]
         for identifier, name, arguments in (
             (1, "qmp_capabilities", None),
-            (2, "screendump", {"filename": str(output)}),
+            (2, "screendump", screenshot),
         ):
             request = {"execute": name, "id": identifier}
             if arguments is not None:

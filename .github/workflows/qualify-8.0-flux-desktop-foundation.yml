@@ -24,6 +24,7 @@ on:
       - codex/road-to-15-stability
       - integration/flux8-reconciliation
       - agent/window-profile-readback-20261117
+      - agent/road-to-9-closeout-20261130
     paths:
       - '.github/workflows/qualify-8.0-flux-desktop-foundation.yml'
       - '.gitmodules'
@@ -187,6 +188,10 @@ jobs:
             tests/test_framebuffer_text.cpp kernel/drivers/framebuffer.cpp \
             -o build/tests/desktop/framebuffer-text-ubsan
           build/tests/desktop/framebuffer-text-ubsan
+          c++ -std=c++17 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -Isdk/include \
+            tests/test_ui_hidpi.cpp kernel/drivers/framebuffer.cpp kernel/ui/ui.cpp \
+            -o build/tests/desktop/ui-hidpi-ubsan
+          build/tests/desktop/ui-hidpi-ubsan
       - name: Assert actual authenticated Files launch is in QEMU contract
         run: |
           python3 tests/test_flux8_application_smoke.py
@@ -375,24 +380,27 @@ jobs:
           # separate, invalid shell command.
           # USB tablet QMP coordinates are scaled from a 1024x768 logical
           # space (scripts/smoke-uefi-iso-qemu.sh), NOT raw framebuffer px.
-          # Files (42,174) and Terminal (42,312) are on the fixed Modern
-          # left rail at both 1024x768 and 1280x800. The old floating Dock
-          # coordinates no longer launch apps in the Modern layout.
+          # Control is pinned on the desktop, to the left of Home. Files
+          # and Terminal use the fixed Modern rail at both supported sizes.
+          version="$(bash scripts/read-version.sh)"
           bash scripts/smoke-uefi-iso-qemu.sh \
             "$FLUX_QUALIFICATION_ISO" --smp 4 \
             --nic none --no-ps2 --usb-keyboard --usb-tablet \
             --log-dir build/tests/flux-8-foundation --timeout 240 \
             --send-key-after-marker 'installer: select setup mode:' ret \
             --send-key-after-marker-count '[TEST] live_login_profile: PASS' 1 ret \
-            --click-after-marker '[TEST] red_flux_login_to_desktop: PASS' 42 174 \
+            --click-after-marker '[TEST] red_flux_login_to_desktop: PASS' 130 190 \
+            --click-after-marker '[TEST] flux_control_center_live: PASS' 42 174 \
             --wheel-after-marker '[TEST] flux_files_directory_grid: PASS' 350 300 down \
             --click-after-marker '[TEST] flux_files_usb_wheel_input: PASS' 42 312 \
+            --require-marker "[SETUP] KuroganeOS $version media detected" \
             --require-marker '[TEST] setup_try_mode: PASS' \
             --require-marker '[TEST] live_package_root: PASS' \
+            --require-marker '[TEST] flux_control_center_live: PASS' \
             --require-marker '[TEST] flux_files_usb_wheel_input: PASS' \
             --require-marker '[TEST] desktop_terminal_ring3: PASS' \
-            --require-marker-count '[INPUT] flux_app_spawn: PASS' 2 \
-            --require-marker-count '[INPUT] flux_app_surface_ready: PASS' 2 \
+            --require-marker-count '[INPUT] flux_app_spawn: PASS' 3 \
+            --require-marker-count '[INPUT] flux_app_surface_ready: PASS' 3 \
             --require-marker '[TEST] xhci_multi_hid_enumeration: PASS' \
             --require-marker '[TEST] xhci_report_pointer_enumeration: PASS' \
             --require-marker '[TEST] usb_hid_keyboard_input: PASS' \

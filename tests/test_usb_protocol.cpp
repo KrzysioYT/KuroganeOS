@@ -1,10 +1,85 @@
 #include <cassert>
 #include <cstdint>
 #include <iostream>
+#include <vector>
 
 #include "../kernel/drivers/usb/protocol.hpp"
 
+namespace {
+using drivers::keyboard::KeyEvent;
+using namespace drivers::usb;
+
+std::vector<KeyEvent> published;
+bool queue_full;
+
+bool submit(const KeyEvent& event) {
+    if (queue_full) return false;
+    published.push_back(event);
+    return true;
+}
+
+void test_keyboard_pair(KeyboardSource first, KeyboardSource second) {
+    SharedKeyboardState state{};
+    KeyboardDecoder decoders[2]{};
+    published.clear();
+    auto report = [&](KeyboardSource source, uint8_t modifiers, uint8_t usage = 0U) {
+        const uint8_t data[8] = {modifiers, 0, usage};
+        KeyEvent events[MAXIMUM_KEYBOARD_EVENTS_PER_REPORT]{};
+        size_t count = 0;
+        auto& decoder = decoders[source == first ? 0 : 1];
+        assert(decode_boot_keyboard_report(&decoder, data, sizeof(data), events,
+                                           MAXIMUM_KEYBOARD_EVENTS_PER_REPORT, &count));
+        for (size_t i = 0; i < count; ++i) {
+            assert(publish_boot_keyboard_event(state, source, events[i], submit));
+        }
+    };
+
+    report(first, 0x07); // Left Ctrl, Shift and Alt.
+    report(second, 0, 0x04); // A on the other keyboard.
+    assert(published.back().character == 'A' && published.back().shift &&
+           published.back().control && published.back().alt);
+    report(second, 0x02); // Overlapping Left Shift is already held.
+    assert(published.size() == 5 && !published.back().pressed);
+    report(first, 0); // Unplug the first keyboard with its modifiers held.
+    assert(published.size() == 7 && published.back().shift);
+    report(second, 0x02, 0x1e);
+    assert(published.back().character == '!' && !published.back().control &&
+           !published.back().alt);
+    report(second, 0);
+    assert(!published.back().shift);
+
+    report(first, 0, 0x39); // Release ordering must not toggle Caps twice.
+    size_t before = published.size();
+    report(second, 0, 0x39);
+    report(first, 0);
+    assert(published.size() == before && state.caps_lock);
+    report(second, 0);
+    report(second, 0, 0x04);
+    assert(published.back().character == 'A' && published.back().caps_lock);
+    report(second, 0);
+
+    KeyEvent caps{};
+    caps.key = drivers::keyboard::KeyCode::CapsLock;
+    caps.scancode = 0x39;
+    caps.pressed = true;
+    before = published.size();
+    queue_full = true;
+    assert(!publish_boot_keyboard_event(state, first, caps, submit));
+    assert(state.caps_lock && published.size() == before);
+    assert(!state.primary_held && !state.companion_held);
+    queue_full = false;
+    assert(publish_boot_keyboard_event(state, first, caps, submit));
+    assert(!state.caps_lock && published.size() == before + 1);
+    caps.pressed = false;
+    assert(publish_boot_keyboard_event(state, first, caps, submit));
+    report(second, 0, 0x04);
+    assert(published.back().character == 'a' && !published.back().caps_lock);
+}
+} // namespace
+
 int main() {
+    test_keyboard_pair(KeyboardSource::Primary, KeyboardSource::Companion);
+    test_keyboard_pair(KeyboardSource::Companion, KeyboardSource::Primary);
     const uint8_t configuration[] = {
         9, 2, 34, 0, 1, 1, 0, 0x80, 50,
         9, 4, 0, 0, 1, 3, 1, 1, 0,

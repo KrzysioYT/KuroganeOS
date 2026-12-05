@@ -68,6 +68,14 @@ ISO i widocznego VirtualBox dla finalnego obrazu. Kwalifikacja docelowego
 
 ## Poprawki geometrii okien i odzyskiwania ustawień
 
+Przypięte skróty w stylach Modern i Classic mieszczą się między górną
+krawędzią obszaru roboczego a Dockiem. Układ uwzględnia skalę tekstu,
+kolejność aplikacji i rozmiar ekranu. Test menedżera okien przypina osiem
+aplikacji, zmienia kolejność i sprawdza granice oraz kliknięcia w pięciu
+rozdzielczościach od 320×200 do 1920×1080 przy skali 100, 125, 150 i 200%.
+Test renderera sprawdza też, czy ikona i podpis zostawiają widoczne piksele
+wewnątrz kafelka i czy nie zamalowują sąsiednich obszarów.
+
 Files i Terminal odczytują końcową pozycję i rozmiar okna po zamknięciu.
 Dopasowanie zapisanego układu do mniejszego ekranu zachowuje oryginalny
 profil do chwili, gdy użytkownik zmieni geometrię. Scenariusz QEMU sprawdza

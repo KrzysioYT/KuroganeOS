@@ -64,6 +64,47 @@ static void pump_backpressure_regression() {
     std::puts("Input pump retains blocked keyboard and mouse events: PASS");
 }
 
+static void independent_pointer_buttons() {
+    using drivers::mouse::Left;
+    using drivers::mouse::Right;
+    constexpr drivers::device::DeviceId tablet = 3;
+    constexpr drivers::device::DeviceId mouse = 5;
+    assert(input::initialize(101, 101));
+    input::Event e{};
+    const drivers::mouse::Sample left{0, 0, 0, Left, Left};
+    assert(input::submit_mouse(left, mouse));
+    assert(input::try_read(&e) && e.type == input::EventType::MouseButtonDown);
+    input::AbsolutePointerSample move{30, 20, 0, 100, 0, 100, 0, 0, 0};
+    assert(input::submit_absolute_pointer(move, tablet));
+    assert(input::try_read(&e) && e.type == input::EventType::MouseMove);
+    assert(e.buttons == Left && e.x == 30 && e.y == 20);
+    move.buttons = Left;
+    move.changed_buttons = Left;
+    assert(input::submit_absolute_pointer(move, tablet));
+    assert(input::release_pointer(mouse) && !input::try_read(&e));
+    assert(input::pointer_buttons() == Left);
+
+    // A reused registry slot starts released. The legacy backend can keep a
+    // different button held while the device is unplugged under queue pressure.
+    const drivers::mouse::Sample right{0, 0, 0, Right, Right};
+    assert(input::submit_mouse(right));
+    assert(input::try_read(&e) && e.button == Right && e.buttons == (Left | Right));
+    drivers::keyboard::KeyEvent key{};
+    for (size_t i = 0; i < input::EVENT_QUEUE_CAPACITY; ++i) assert(input::submit_key(key));
+    assert(!input::release_pointer(tablet));
+    assert(input::pointer_buttons() == (Left | Right));
+    assert(input::try_read(&e));
+    assert(input::release_pointer(tablet) && input::release_pointer(tablet));
+    for (size_t i = 1; i < input::EVENT_QUEUE_CAPACITY; ++i) assert(input::try_read(&e));
+    assert(input::try_read(&e) && e.type == input::EventType::MouseButtonUp);
+    assert(e.button == Left && e.buttons == Right && !input::try_read(&e));
+    assert(input::submit_mouse(left, mouse));
+    assert(input::try_read(&e) && e.type == input::EventType::MouseButtonDown && e.button == Left);
+    assert(!input::submit_absolute_pointer(move, drivers::device::INVALID_DEVICE_ID));
+    assert(!input::release_pointer(drivers::device::INVALID_DEVICE_ID));
+    assert(input::pointer_buttons() == (Left | Right) && !input::try_read(&e));
+}
+
 static void mouse_publication_regression() {
     using input::EventType;
     const drivers::mouse::Sample press{1, 1, 1, 7U, 7U};
@@ -235,5 +276,6 @@ int main() {
     assert(input::set_screen_bounds(1280, 720));
     assert(input::submit_absolute_pointer(held));
     assert(input::pointer_x() == 1279 && input::pointer_y() == 719);
+    independent_pointer_buttons();
     return 0;
 }

@@ -12,6 +12,9 @@ on:
       - 'kernel/main.cpp'
       - 'scripts/smoke-uefi-iso-qemu.sh'
       - 'scripts/run-host-tests.sh'
+      - 'scripts/qualification/installer-qemu.py'
+      - 'scripts/qualification/qemu_guest.py'
+      - 'scripts/qualification/storage-install-matrix.py'
       - 'tests/test_storage_registry.cpp'
   push:
     branches:
@@ -24,8 +27,12 @@ on:
       - 'kernel/main.cpp'
       - 'scripts/smoke-uefi-iso-qemu.sh'
       - 'scripts/run-host-tests.sh'
+      - 'scripts/qualification/installer-qemu.py'
+      - 'scripts/qualification/qemu_guest.py'
+      - 'scripts/qualification/storage-install-matrix.py'
       - 'tests/test_storage_registry.cpp'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -41,6 +48,11 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           submodules: recursive
+
+      - name: Verify exact checkout SHA
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
 
       - name: Verify controller-independent registry
         shell: bash
@@ -81,6 +93,35 @@ jobs:
             --require-marker '[TEST] red_flux_login_surface: PASS'
           ! grep -Eq 'PANIC_BEGIN|FATAL ERROR|nvme_.*: FAIL|xhci_mass_storage_.*: FAIL|unified_storage_.*: FAIL' \
             build/tests/universal-storage/serial.log
+
+      - name: Replace USB media during erase confirmation and after mounting root
+        run: |
+          set -euo pipefail
+          iso="dist/KuroganeOS-$(bash scripts/read-version.sh)-x86_64.iso"
+          evidence=build/tests/universal-storage/removable-targets
+          python3 scripts/qualification/installer-qemu.py --iso "$iso" \
+            --removable-targets --mounted-usb-image build/images/KuroganeOS-linux.img \
+            --output "$evidence" --timeout 180
+          git rev-parse HEAD > "$evidence/source-sha.txt"
+          sha256sum "$iso" > "$evidence/iso-sha256.txt"
+          sha256sum build/images/KuroganeOS-linux.img > "$evidence/root-disk-sha256.txt"
+
+      - name: Install to each backend while the other two disks remain attached
+        run: |
+          set -euo pipefail
+          iso="dist/KuroganeOS-$(bash scripts/read-version.sh)-x86_64.iso"
+          evidence=build/tests/universal-storage/install-matrix
+          python3 scripts/qualification/storage-install-matrix.py --iso "$iso" \
+            --output "$evidence" --timeout 240
+          git rev-parse HEAD > "$evidence/source-sha.txt"
+          sha256sum "$iso" > "$evidence/iso-sha256.txt"
+
+      - name: Record source and tested release image identity
+        run: |
+          set -euo pipefail
+          test -s build/images/KuroganeOS-linux.img
+          mkdir -p build/tests/universal-storage
+          { git rev-parse HEAD; sha256sum build/images/KuroganeOS-linux.img; } > build/tests/universal-storage/candidate-identity.txt
 
       - name: Retain Universal Storage logs
         if: always()

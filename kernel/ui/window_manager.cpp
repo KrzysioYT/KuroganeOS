@@ -675,24 +675,60 @@ ui::Rect dock_pin_rect(size_t app_id) {
     };
 }
 
-ui::Rect desktop_shortcut_rect(size_t app_id) {
-    if (app_id >= DOCK_PIN_COUNT || !g_desktop_pinned[app_id]) return {};
-    const WorkspaceGeometry workspace = calculate_workspace();
-    size_t ordinal = 0U;
-    const size_t current = dock_position(app_id);
-    for (size_t position = 0U; position < current; ++position) {
-        if (g_desktop_pinned[g_dock_order[position]]) ++ordinal;
+struct DesktopShortcuts {
+    ui::Rect bounds[DOCK_PIN_COUNT];
+};
+
+DesktopShortcuts desktop_shortcuts(const WorkspaceGeometry& workspace) {
+    DesktopShortcuts result{};
+    const ui::Rect area = workspace.work_area;
+    const int32_t height = clamp_size(workspace.pulse_ribbon.y - area.y, 0, area.height);
+    if (area.width <= 0 || height <= 0) return result;
+
+    int32_t count = 0;
+    for (bool pinned : g_desktop_pinned) {
+        if (pinned) ++count;
     }
-    int32_t rows = workspace.work_area.height / DESKTOP_SHORTCUT_STEP_Y;
-    if (rows < 1) rows = 1;
-    const int32_t row = static_cast<int32_t>(ordinal % static_cast<size_t>(rows));
-    const int32_t column = static_cast<int32_t>(ordinal / static_cast<size_t>(rows));
-    return {
-        workspace.work_area.x + 20 + column * DESKTOP_SHORTCUT_STEP_X,
-        workspace.work_area.y + 22 + row * DESKTOP_SHORTCUT_STEP_Y,
-        DESKTOP_SHORTCUT_WIDTH,
-        DESKTOP_SHORTCUT_HEIGHT,
-    };
+    const ui::WindowChromeMetrics metrics{ui::desktop_text_scale_percent()};
+    const int32_t margin_x = clamp_size(area.width / 32, 0, metrics.pixels(20));
+    const int32_t margin_y = clamp_size(height / 16, 0, metrics.pixels(22));
+    const int32_t width_available = area.width - 2 * margin_x;
+    const int32_t height_available = height - 2 * margin_y;
+    const int32_t ideal_x = metrics.pixels(DESKTOP_SHORTCUT_STEP_X);
+    const int32_t ideal_y = metrics.pixels(DESKTOP_SHORTCUT_STEP_Y);
+    int32_t rows = 1;
+    int32_t step_x = 0;
+    int32_t step_y = 0;
+    int32_t best_fit = 0;
+    // Fit the largest tiles in both dimensions. On a tie keep the
+    // column-major layout that the desktop uses at full size.
+    for (int32_t candidate_rows = count; candidate_rows > 0; --candidate_rows) {
+        const int32_t columns = (count + candidate_rows - 1) / candidate_rows;
+        const int32_t cell_width = clamp_size(width_available / columns, 0, ideal_x);
+        const int32_t cell_height = clamp_size(height_available / candidate_rows, 0, ideal_y);
+        const int32_t fit_x = cell_width * ideal_y;
+        const int32_t fit_y = cell_height * ideal_x;
+        const int32_t fit = fit_x < fit_y ? fit_x : fit_y;
+        if (fit > best_fit) {
+            best_fit = fit;
+            rows = candidate_rows;
+            step_x = cell_width;
+            step_y = cell_height;
+            if (cell_width == ideal_x && cell_height == ideal_y) break;
+        }
+    }
+    int32_t ordinal = 0;
+    for (const auto app : g_dock_order) {
+        if (!g_desktop_pinned[app]) continue;
+        result.bounds[app] = {
+            area.x + margin_x + (ordinal / rows) * step_x,
+            area.y + margin_y + (ordinal % rows) * step_y,
+            step_x * DESKTOP_SHORTCUT_WIDTH / DESKTOP_SHORTCUT_STEP_X,
+            step_y * DESKTOP_SHORTCUT_HEIGHT / DESKTOP_SHORTCUT_STEP_Y,
+        };
+        ++ordinal;
+    }
+    return result;
 }
 
 ui::Rect ribbon_item_rect(size_t position) {
@@ -1063,25 +1099,13 @@ void render_layers() {
     if (!modern_rail_layout())
         ui::signal_spine(workspace.signal_spine, tasks, focused_position());
 
-    const ui::Theme& theme = ui::default_theme();
+    const auto shortcuts = desktop_shortcuts(workspace);
     for (size_t app = 0U; app < DOCK_PIN_COUNT; ++app) {
-        if (!g_desktop_pinned[app]) continue;
-        const ui::Rect shortcut = desktop_shortcut_rect(app);
-        const ui::Rect shortcut_icon = {
-            shortcut.x + (shortcut.width - DOCK_PIN_SIZE) / 2,
-            shortcut.y,
-            DOCK_PIN_SIZE,
-            DOCK_PIN_SIZE,
-        };
+        if (shortcuts.bounds[app].width == 0) continue;
         const Slot* running = find_dock_window(app);
-        ui::dock_item(
-            shortcut_icon,
-            kDockPins[app].icon,
-            running != nullptr,
-            running != nullptr && running->info.focused);
-        graphics::draw_text(
-            shortcut.x + 14, shortcut.y + 53, kDockPins[app].shortcut_label,
-            theme.text, theme.desktop, 1U, true);
+        ui::desktop_shortcut(shortcuts.bounds[app], kDockPins[app].icon,
+                             kDockPins[app].shortcut_label, running != nullptr,
+                             running != nullptr && running->info.focused);
     }
 
     WindowId frame_windows[MAX_WINDOWS]{};
@@ -1787,9 +1811,9 @@ Status dispatch(const input::Event& event) {
 
         const WindowId target = hit_test(event.x, event.y);
         if (target == INVALID_WINDOW && login_surface() == nullptr) {
+            const auto shortcuts = desktop_shortcuts(workspace);
             for (size_t app = 0U; app < DOCK_PIN_COUNT; ++app) {
-                if (g_desktop_pinned[app] &&
-                    rect_contains(desktop_shortcut_rect(app), event.x, event.y)) {
+                if (rect_contains(shortcuts.bounds[app], event.x, event.y)) {
                     return activate_dock_pin(app);
                 }
             }

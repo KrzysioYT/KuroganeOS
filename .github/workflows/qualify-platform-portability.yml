@@ -6,6 +6,10 @@ on:
       - gpt/road-to-15-consolidation
     paths:
       - '.github/workflows/qualify-platform-portability.yml'
+      - 'boot/efi/**'
+      - 'tests/test_uefi_framebuffer.c'
+      - 'scripts/qualification/check-dual-gop.py'
+      - 'scripts/qualification/qmp-screendump.py'
       - 'kernel/arch/x86_64/**'
       - 'kernel/hardware/**'
       - 'kernel/main.cpp'
@@ -19,6 +23,10 @@ on:
       - gpt/road-to-15-consolidation
     paths:
       - '.github/workflows/qualify-platform-portability.yml'
+      - 'boot/efi/**'
+      - 'tests/test_uefi_framebuffer.c'
+      - 'scripts/qualification/check-dual-gop.py'
+      - 'scripts/qualification/qmp-screendump.py'
       - 'kernel/arch/x86_64/**'
       - 'kernel/hardware/**'
       - 'kernel/main.cpp'
@@ -26,6 +34,7 @@ on:
       - 'scripts/run-host-tests.sh'
       - 'tests/test_cpu_info.cpp'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -41,6 +50,11 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           submodules: recursive
+
+      - name: Verify exact checkout SHA
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
 
       - name: Verify platform-neutral source
         shell: bash
@@ -79,6 +93,36 @@ jobs:
           bash ./scripts/smoke-uefi-iso-qemu.sh             build/images/KuroganeOS-linux.img --disk --smp 4             --cpu-model 'max,vendor=AuthenticAMD' --nic none             --log-dir build/tests/platform-amd --timeout 160             --require-marker '[TEST] cpu_vendor_amd: PASS'             --require-marker '[TEST] cpu_discovery: PASS'             --require-marker '[TEST] acpi_madt: PASS'             --require-marker '[TEST] hpet_main_counter: PASS'             --require-marker '[TEST] smp_ap_startup: PASS'             --require-marker '[TEST] smp_cross_cpu_work: PASS'             --require-marker '[TEST] smp_tlb_shootdown: PASS'             --require-marker '[TEST] red_flux_login_surface: PASS'
           ! grep -Eq 'PANIC_BEGIN|FATAL ERROR|cpu_discovery: FAIL|smp_.*: FAIL'             build/tests/platform-amd/serial.log
 
+      - name: Reach the desktop on an active output with two UEFI graphics adapters
+        shell: bash
+        run: |
+          set -euo pipefail
+          iso="dist/KuroganeOS-$(bash scripts/read-version.sh)-x86_64.iso"
+          evidence=build/tests/platform-dual-gop
+          mkdir -p "$evidence"
+          git rev-parse HEAD > "$evidence/source-sha.txt"
+          sha256sum "$iso" > "$evidence/iso-sha256.txt"
+          setup='installer: select setup mode:'
+          login='[TEST] live_login_profile: PASS'
+          home='[SESSION] flux_home_first_frame: PASS'
+          bash scripts/smoke-uefi-iso-qemu.sh "$iso" --smp 4 --dual-display --nic none \
+            --log-dir "$evidence" --timeout 150 \
+            --screendump-display-after-marker "$setup" screen1 "$evidence/setup-screen1.ppm" \
+            --screendump-display-after-marker "$setup" screen2 "$evidence/setup-screen2.ppm" \
+            --send-key-after-marker "$setup" ret --send-key-after-marker-count "$login" 1 ret \
+            --screendump-display-after-marker "$home" screen1 "$evidence/home-screen1.ppm" \
+            --screendump-display-after-marker "$home" screen2 "$evidence/home-screen2.ppm" \
+            --require-marker '[TEST] red_flux_login_to_desktop: PASS' --require-marker "$home"
+          python3 scripts/qualification/check-dual-gop.py "$evidence"
+          if grep -Eq 'ERROR: unsupported framebuffer|PANIC_BEGIN|FATAL ERROR' "$evidence/serial.log"; then exit 1; fi
+
+      - name: Record source and tested release image identity
+        run: |
+          set -euo pipefail
+          test -s build/images/KuroganeOS-linux.img
+          mkdir -p build/tests/platform-intel
+          { git rev-parse HEAD; sha256sum build/images/KuroganeOS-linux.img; } > build/tests/platform-intel/candidate-identity.txt
+
       - name: Retain platform portability logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -87,4 +131,5 @@ jobs:
           path: |
             build/tests/platform-intel
             build/tests/platform-amd
+            build/tests/platform-dual-gop
           if-no-files-found: warn
